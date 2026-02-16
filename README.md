@@ -2,7 +2,7 @@
 
 [![PyPI - pret-simple-dock](https://img.shields.io/pypi/v/pret-simple-dock?style=flat-square&color=blue)](https://pypi.org/project/pret-simple-dock/)
 [![npm - react-simple-dock](https://img.shields.io/npm/v/react-simple-dock?style=flat-square&color=blue)](https://www.npmjs.com/package/react-simple-dock)
-[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/percevalw/react-simple-dock/playwright.yml?style=flat-square)](https://github.com/percevalw/react-simple-dock/actions/workflows/playwright.yml)
+[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/percevalw/react-simple-dock/test.yml?style=flat-square)](https://github.com/percevalw/react-simple-dock/actions/workflows/test.yml)
 
 A set of React components to create a dockable interface, allowing to arrange and resize tabs.
 
@@ -68,6 +68,41 @@ const App = () => (
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<App />);
 ```
+
+## Dynamic tab placement
+
+When children are added/removed dynamically, `Layout` now preserves user-arranged layout and applies `place` only
+when a panel appears for the first time in the current layout.
+
+```tsx
+<Layout
+    defaultConfig={{
+        kind: "row",
+        children: [
+            { kind: "leaf", tabs: ["Panel 1", "@anchor-1"] },
+            { kind: "leaf", tabs: ["Panel 2"] },
+        ],
+    }}
+>
+    <Panel key="Panel 1">...</Panel>
+    <Panel key="Panel 2">...</Panel>
+
+    {/* Insert into the same tab list */}
+    <Panel key="Panel 3" place={{ where: "after-tab", of: "Panel 1" }}>
+        ...
+    </Panel>
+
+    {/* Insert as a sibling leaf around the target leaf */}
+    <Panel key="Panel 4" place={{ where: "right", of: "@anchor-1" }}>
+        ...
+    </Panel>
+</Layout>
+```
+
+- `where` supports: `before-tab`, `after-tab`, `first-tab`, `last-tab`, `left`, `right`, `top`, `bottom`.
+- `of` references panel keys (or anchor tabs in `defaultConfig`, such as `@anchor-1`).
+- If `of` is missing, placement falls back to the first tab currently present in the layout.
+- Tabs prefixed with `@` are treated as virtual anchors: preserved for placement, but never rendered as visible tabs or leaves.
 
 ## Development
 

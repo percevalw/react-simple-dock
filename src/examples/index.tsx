@@ -1,9 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "./index.css";
 import { Layout, Panel } from "../lib";
-import { DndProvider } from "react-dnd";
-import { HTML5Backend } from "react-dnd-html5-backend";
 import logo from "./logo.svg";
 
 const CloseButton = (props: any) => (
@@ -34,30 +32,114 @@ const DEFAULT_CONFIG = {
             kind: "column",
             size: 50,
             children: [
-                { kind: "leaf", tabs: ["Panel 1"], tabIndex: 0, size: 50 },
-                { kind: "leaf", tabs: ["Panel 2"], tabIndex: 0, size: 50 },
+                { kind: "leaf", tabs: ["panel-1", "@anchor-1"], tabIndex: 0, size: 50 },
+                { kind: "leaf", tabs: ["panel-2"], tabIndex: 0, size: 50 },
             ],
         },
-        { kind: "leaf", tabs: ["Panel 3"], tabIndex: 0, size: 50 },
+        { kind: "leaf", tabs: ["panel-3", "panel-4"], tabIndex: 0, size: 50 },
     ],
 };
 
+const WHERE_OPTIONS = ["before-tab", "after-tab", "first-tab", "last-tab", "left", "right", "top", "bottom"] as const;
+type PlaceWhere = (typeof WHERE_OPTIONS)[number];
+
+type DemoPanel = {
+    name: string;
+    place?: {
+        where: PlaceWhere;
+        of: string;
+    };
+};
+
 const App = () => {
-    const [panels, setPanels] = useState(["panel-1", "panel-2", "panel-3", "panel-4"]);
+    const [panels, setPanels] = useState<DemoPanel[]>([
+        { name: "panel-1" },
+        { name: "panel-2" },
+        { name: "panel-3" },
+        { name: "panel-4" },
+    ]);
+    const nextPanelId = useRef(5);
+    const [selectedWhere, setSelectedWhere] = useState<PlaceWhere>("after-tab");
+    const [selectedOf, setSelectedOf] = useState("@anchor-1");
+
+    const keyOptions = useMemo(() => {
+        const seen = new Set<string>();
+        return ["@anchor-1", ...panels.map((panel) => panel.name)].filter((name) => {
+            if (seen.has(name)) return false;
+            seen.add(name);
+            return true;
+        });
+    }, [panels]);
+
+    useEffect(() => {
+        if (!keyOptions.includes(selectedOf)) {
+            setSelectedOf(keyOptions[0]);
+        }
+    }, [keyOptions, selectedOf]);
+
+    const handleAddPanel = () => {
+        const name = `panel-${nextPanelId.current}`;
+        nextPanelId.current += 1;
+        setPanels((previous) => [
+            ...previous,
+            {
+                name,
+                place: {
+                    where: selectedWhere,
+                    of: selectedOf,
+                },
+            },
+        ]);
+    };
+
+    const handleClosePanel = (name: string) => {
+        setPanels((previous) => previous.filter((panel) => panel.name !== name));
+    };
+
     return (
-        <DndProvider backend={HTML5Backend}>
-            <div style={{ background: "#bdbdbd", width: "100vw", height: "100vh" }}>
+        <div className="demo-root">
+            <div className="top-bar">
+                <button type="button" onClick={handleAddPanel} className="add-view-button">
+                    Add a new view
+                </button>
+                <label className="top-bar-field">
+                    <span>at</span>
+                    <select
+                        value={selectedWhere}
+                        onChange={(event) => setSelectedWhere(event.target.value as PlaceWhere)}
+                    >
+                        {WHERE_OPTIONS.map((where) => (
+                            <option key={where} value={where}>
+                                {where}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+                <label className="top-bar-field">
+                    <span>of</span>
+                    <select value={selectedOf} onChange={(event) => setSelectedOf(event.target.value)}>
+                        {keyOptions.map((key) => (
+                            <option key={key} value={key}>
+                                {key}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            </div>
+            <div className="layout-host">
                 <Layout
-                /* optional initial layout config */
-                // defaultConfig={} // DEFAULT_CONFIG as any
+                    /* optional initial layout config */
+                    defaultConfig={DEFAULT_CONFIG as any}
                 >
-                    {panels.map((name) => (
+                    {panels.map((panel) => (
                         <Panel
-                            name={name}
+                            key={panel.name}
+                            name={panel.name}
+                            place={panel.place}
                             header={
                                 <span className={"custom-header"}>
-                                    <span>{name === "panel-2" ? <i>{name}</i> : name} </span>
-                                    <CloseButton onClick={() => setPanels(panels.filter((p) => p != name))} />
+                                    <span>{panel.name === "panel-2" ? <i>{panel.name}</i> : panel.name} </span>
+                                    <CloseButton onClick={() => handleClosePanel(panel.name)} />
                                 </span>
                             }
                         >
@@ -68,7 +150,7 @@ const App = () => {
                     ))}
                 </Layout>
             </div>
-        </DndProvider>
+        </div>
     );
 };
 

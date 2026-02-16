@@ -1,4 +1,4 @@
-name: Playwright Tests
+name: Tests
 
 on:
   push:
@@ -22,6 +22,9 @@ jobs:
 
       - name: Install dependencies
         run: npm install -g yarn && yarn
+
+      - name: Run unit tests
+        run: CI=true yarn test --watchAll=false --runInBand
 
       - name: Install Playwright Browsers
         run: yarn playwright install --with-deps

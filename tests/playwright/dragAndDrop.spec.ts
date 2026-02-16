@@ -2,11 +2,12 @@ import { test, expect } from "@playwright/test";
 
 test("drag and drop", async ({ page }, testInfo) => {
     await page.goto("http://localhost:3000");
-    await expect(page).toHaveScreenshot("initial.png", { maxDiffPixelRatio: 0.01 });
 
-    // Locate the element to be moved
-    // eslint-disable-next-line testing-library/prefer-screen-queries
-    const element = page.getByText("panel-4");
+    await page.getByRole("button", { name: "Add a new view" }).click();
+    const element = page.locator(".tab-header .tab-handle", { hasText: "panel-5" }).first();
+    await expect(element).toBeVisible();
+
+    await expect(page).toHaveScreenshot("initial.png", { maxDiffPixelRatio: 0.01 });
 
     // Get the bounding box of the element
     const box = await element.boundingBox();
