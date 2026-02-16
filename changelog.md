@@ -1,3 +1,7 @@
+## v0.2.5
+
+- Improve drag and drop behavior
+
 ## v0.2.4
 
 - Add `Panel.place={{ where, of }}` to declaratively place newly-created panels relative to existing tabs:
