@@ -4,7 +4,7 @@ from typing import Any, Union, List
 from pret.render import stub_component
 from pret.marshal import make_stub_js_module, js
 
-__version__ = "0.2.3"
+__version__ = "0.2.4"
 _py_package_name = "pret-simple-dock"
 _js_package_name = "react-simple-dock"
 _js_global_name = "SimpleDock"
@@ -20,7 +20,6 @@ props_mapping = {
  "default_config": "defaultConfig",
  "wrap_dnd": "wrapDnd",
  "collapse_tabs_on_mobile": "collapseTabsOnMobile",
- "place": "place",
 }
 
 @stub_component(js.SimpleDock.Layout, props_mapping)
