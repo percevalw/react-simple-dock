@@ -231,8 +231,9 @@ const NestedPanel = React.memo(
             config.kind === "leaf"
                 ? []
                 : config.children
-                      .map((child, childIndex) => ({ child, childIndex }))
-                      .filter(({ child }) => isRenderableConfig(child));
+                      .filter((child) => isRenderableConfig(child))
+                      .map((child, childIndex) => ({ child, childIndex }));
+        console.log("RENDERABLE CHILDREN", renderableChildren);
 
         useEffect(() => {
             const handleMouseUp = (e: MouseEvent) => {
