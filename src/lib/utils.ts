@@ -1,4 +1,10 @@
-import { Zone, LayoutConfig, ContainerLayoutConfig, LeafLayoutConfig } from "./types";
+import {
+    Zone,
+    LayoutConfig,
+    ContainerLayoutConfig,
+    LeafLayoutConfig,
+    PanelPlacement,
+} from "./types";
 
 /**
  * Simplifies a layout configuration by flattening nested layouts with the same kind.
@@ -35,6 +41,179 @@ const simplifyLayout = (config: LayoutConfig) => {
         }
     }
     return config;
+};
+
+export const isAnchorTab = (name: string) => name.startsWith("@");
+
+export const getLayoutTabs = (inside: LayoutConfig): string[] => {
+    if (inside.kind === "leaf") {
+        return [...inside.tabs];
+    }
+    return inside.children.flatMap((child) => getLayoutTabs(child));
+};
+
+const cloneLayout = (inside: LayoutConfig): LayoutConfig => {
+    if (inside.kind === "leaf") {
+        return {
+            ...inside,
+            tabs: [...inside.tabs],
+        };
+    }
+    return {
+        ...inside,
+        children: inside.children.map(cloneLayout),
+    };
+};
+
+const findLeafPathByTab = (inside: LayoutConfig, name: string, path: number[] = []): number[] | null => {
+    if (inside.kind === "leaf") {
+        return inside.tabs.includes(name) ? path : null;
+    }
+    for (let i = 0; i < inside.children.length; i += 1) {
+        const childPath = findLeafPathByTab(inside.children[i], name, [...path, i]);
+        if (childPath) {
+            return childPath;
+        }
+    }
+    return null;
+};
+
+const getNodeAtPath = (inside: LayoutConfig, path: number[]): LayoutConfig => {
+    let current = inside;
+    path.forEach((index) => {
+        if (current.kind !== "leaf") {
+            current = current.children[index];
+        }
+    });
+    return current;
+};
+
+const insertTabRelative = (
+    inside: LayoutConfig,
+    name: string,
+    target: string,
+    where: "before-tab" | "after-tab" | "first-tab" | "last-tab",
+): LayoutConfig => {
+    const targetPath = findLeafPathByTab(inside, target);
+    if (!targetPath) {
+        return inside;
+    }
+    const next = cloneLayout(inside);
+    const targetLeaf = getNodeAtPath(next, targetPath) as LeafLayoutConfig;
+    const targetTabIndex = targetLeaf.tabs.findIndex((tab) => tab === target);
+    if (targetTabIndex === -1) {
+        return inside;
+    }
+    const insertIndex =
+        where === "before-tab"
+            ? targetTabIndex
+            : where === "after-tab"
+              ? targetTabIndex + 1
+              : where === "first-tab"
+                ? 0
+                : targetLeaf.tabs.length;
+    targetLeaf.tabs.splice(insertIndex, 0, name);
+    targetLeaf.tabIndex = insertIndex;
+    return next;
+};
+
+const insertSplitRelative = (
+    inside: LayoutConfig,
+    name: string,
+    target: string,
+    where: "left" | "right" | "top" | "bottom",
+): LayoutConfig => {
+    const targetPath = findLeafPathByTab(inside, target);
+    if (!targetPath) {
+        return inside;
+    }
+
+    const splitKind = where === "left" || where === "right" ? "row" : "column";
+    const insertBefore = where === "left" || where === "top";
+    const next = cloneLayout(inside);
+    const targetLeaf = getNodeAtPath(next, targetPath) as LeafLayoutConfig;
+    const newLeaf: LeafLayoutConfig = {
+        kind: "leaf",
+        tabs: [name],
+        tabIndex: 0,
+        size: 50,
+    };
+
+    if (targetPath.length === 0) {
+        const originalRoot = next as LeafLayoutConfig;
+        const existingRoot: LeafLayoutConfig = {
+            ...originalRoot,
+            tabs: [...originalRoot.tabs],
+            size: 50,
+        };
+        return {
+            kind: splitKind,
+            children: insertBefore ? [newLeaf, existingRoot] : [existingRoot, newLeaf],
+            size: originalRoot.size,
+        };
+    }
+
+    const parentPath = targetPath.slice(0, -1);
+    const targetIndex = targetPath[targetPath.length - 1];
+    const parent = getNodeAtPath(next, parentPath) as ContainerLayoutConfig;
+
+    if (parent.kind === splitKind) {
+        const currentTarget = parent.children[targetIndex] as LeafLayoutConfig;
+        const insertedSize = currentTarget.size / 2;
+        currentTarget.size -= insertedSize;
+        const insertedLeaf: LeafLayoutConfig = {
+            ...newLeaf,
+            size: insertedSize,
+        };
+        parent.children.splice(insertBefore ? targetIndex : targetIndex + 1, 0, insertedLeaf);
+        return next;
+    }
+
+    const wrappedTarget = targetLeaf;
+    const wrappedTargetLeaf: LeafLayoutConfig = {
+        ...wrappedTarget,
+        tabs: [...wrappedTarget.tabs],
+        size: 50,
+    };
+    const wrappedContainer: ContainerLayoutConfig = {
+        kind: splitKind,
+        children: insertBefore ? [newLeaf, wrappedTargetLeaf] : [wrappedTargetLeaf, newLeaf],
+        size: wrappedTarget.size,
+    };
+    parent.children[targetIndex] = wrappedContainer;
+    return next;
+};
+
+export const insertPanel = (place: PanelPlacement | undefined, name: string, inside: LayoutConfig): LayoutConfig => {
+    const existingTabs = getLayoutTabs(inside);
+    if (existingTabs.includes(name)) {
+        return inside;
+    }
+
+    if (existingTabs.length === 0) {
+        if (inside.kind === "leaf") {
+            return {
+                ...inside,
+                tabs: [name],
+                tabIndex: 0,
+            };
+        }
+        return {
+            kind: "leaf",
+            tabs: [name],
+            tabIndex: 0,
+            size: inside.size,
+        };
+    }
+
+    const target = place && existingTabs.includes(place.of) ? place.of : existingTabs[0];
+    const where = place?.where || "after-tab";
+
+    if (where === "before-tab" || where === "after-tab" || where === "first-tab" || where === "last-tab") {
+        return insertTabRelative(inside, name, target, where);
+    }
+
+    return insertSplitRelative(inside, name, target, where);
 };
 
 /**
@@ -211,13 +390,17 @@ export const movePanel = (zone: Zone | null, name: string, inside: LayoutConfig)
 export const filterPanels = (names: string[], inside: LayoutConfig) => {
     const editLayout = (visitedConfig: LayoutConfig): LayoutConfig | null => {
         let config: LayoutConfig | null = visitedConfig;
-        if (config.kind === "leaf" && !(config as LeafLayoutConfig).tabs.every((name) => names.includes(name))) {
+        if (
+            config.kind === "leaf" &&
+            !(config as LeafLayoutConfig).tabs.every((name) => names.includes(name) || isAnchorTab(name))
+        ) {
             /* If it's a simple leaf, try to remove the matching tab if it was
              * the tab that was picked by the user (since we're moving it) */
+            const tabs = config.tabs.filter((name) => names.includes(name) || isAnchorTab(name));
             config = {
                 ...config,
-                tabs: config.tabs.filter((name) => names.includes(name)),
-                tabIndex: Math.min(config.tabs.length - 1, config.tabIndex),
+                tabs,
+                tabIndex: tabs.length ? Math.min(tabs.length - 1, config.tabIndex) : 0,
             };
             if (config.tabs.length === 0) {
                 config = null;

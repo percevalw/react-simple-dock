@@ -6,12 +6,13 @@ import {
     LayoutConfig,
     LeafLayoutConfig,
     PanelProps,
+    PanelPlacement,
     Zone,
     DefaultLeafConfig,
     DefaultContainerConfig,
     DefaultLayoutConfig,
 } from "./types";
-import { filterPanels, movePanel } from "./utils";
+import { filterPanels, getLayoutTabs, insertPanel, isAnchorTab, movePanel } from "./utils";
 import { HTML5Backend } from "react-dnd-html5-backend";
 
 function useForceUpdate() {
@@ -25,9 +26,13 @@ const isMobileDevice = (): boolean => {
 };
 
 const getPanelElementMaxHeaderHeight = (config: LayoutConfig, panelElements: Map<LayoutConfig, HTMLDivElement>) => {
-    // If we have a leaf, then the header height is the max of each tabs header height
+    // If we have a leaf, then the header height is the tab header height.
     if (config.kind === "leaf") {
-        return Math.max(...config.tabs.map((tab) => (panelElements.get(config).children[0] as any).offsetHeight));
+        const element = panelElements.get(config);
+        if (!element) {
+            return 0;
+        }
+        return ((element.children[0] as any)?.offsetHeight as number) || 0;
     }
     // If we have a row, then the header height is the max of each child's max header height
     else if (config.kind === "row") {
@@ -67,17 +72,57 @@ function normalizeConfig(
     return { kind, children, size, nesting: container.nesting };
 }
 
+const getPanelName = (panel: React.ReactElement<PanelProps>, index: number) =>
+    panel.props.name || (panel.key !== null ? panel.key.toString().slice(2) : `unnamed-${index}`);
+
+const getRenderableTabs = (tabs: string[]) => tabs.filter((tab) => !isAnchorTab(tab));
+
+const isRenderableConfig = (config: LayoutConfig): boolean => {
+    if (config.kind === "leaf") {
+        return getRenderableTabs(config.tabs).length > 0;
+    }
+    return config.children.some((child) => isRenderableConfig(child));
+};
+
+const getFirstRenderableTab = (config: LayoutConfig): string | null => {
+    if (config.kind === "leaf") {
+        return getRenderableTabs(config.tabs)[0] || null;
+    }
+    const firstRenderableChild = config.children.find((child) => isRenderableConfig(child));
+    if (!firstRenderableChild) {
+        return null;
+    }
+    return getFirstRenderableTab(firstRenderableChild);
+};
+
+const getLastRenderableTab = (config: LayoutConfig): string | null => {
+    if (config.kind === "leaf") {
+        const tabs = getRenderableTabs(config.tabs);
+        return tabs[tabs.length - 1] || null;
+    }
+    const children = config.children.filter((child) => isRenderableConfig(child));
+    if (!children.length) {
+        return null;
+    }
+    return getLastRenderableTab(children[children.length - 1]);
+};
+
+const getRenderableTabCount = (config: LayoutConfig): number => {
+    if (config.kind === "leaf") {
+        return getRenderableTabs(config.tabs).length;
+    }
+    return config.children.reduce((count, child) => count + getRenderableTabCount(child), 0);
+};
+
 const TabHandle = ({
     name,
-    index,
     visible,
     onClick,
     children,
 }: {
     name: string;
-    index: number;
     visible: boolean;
-    onClick: (i: number) => void;
+    onClick: (name: string) => void;
     children: React.ReactNode;
 }) => {
     const getItem: () => {
@@ -105,7 +150,7 @@ const TabHandle = ({
                 dragRef(element);
                 targetRef.current = element;
             }}
-            onClick={() => onClick(index)}
+            onClick={() => onClick(name)}
         >
             {children}
         </div>
@@ -118,24 +163,26 @@ const TabHeader = ({
     leaves,
 }: {
     config: LeafLayoutConfig;
-    onClick: (i: number) => void;
+    onClick: (name: string) => void;
     leaves: {
         [key: string]: { element: React.ReactNode; header?: React.ReactNode };
     };
 }) => {
+    const renderableTabs = getRenderableTabs(config.tabs);
+    const selectedTab = config.tabs[config.tabIndex];
     return (
         <div>
             <div className="tab-header">
-                {config.tabs
-                    .map((tab, i) => [
+                {renderableTabs
+                    .map((tab) => [
                         <div
-                            key={`${i}-placeholder`}
+                            key={`${tab}-placeholder`}
                             className="tab-placeholder"
                             style={{ width: "0px" }}
                             data-panel-name={tab}
                         />,
-                        <TabHandle key={i} name={tab} index={i} visible={config.tabIndex === i} onClick={onClick}>
-                            {leaves[tab].header || tab}
+                        <TabHandle key={tab} name={tab} visible={selectedTab === tab} onClick={onClick}>
+                            {leaves[tab]?.header || tab}
                         </TabHandle>,
                     ])
                     .flat()}
@@ -172,8 +219,6 @@ const NestedPanel = React.memo(
         panelElements: Map<LayoutConfig, HTMLDivElement>;
     }) => {
         const startEvent = useRef<{
-            width: number;
-            height: number;
             target: HTMLElement;
             side: string;
             handleMouseMove: any;
@@ -182,6 +227,12 @@ const NestedPanel = React.memo(
         const savedSizes = useRef<number[]>([]);
 
         const forceUpdate = useForceUpdate();
+        const renderableChildren =
+            config.kind === "leaf"
+                ? []
+                : config.children
+                      .map((child, childIndex) => ({ child, childIndex }))
+                      .filter(({ child }) => isRenderableConfig(child));
 
         useEffect(() => {
             const handleMouseUp = (e: MouseEvent) => {
@@ -218,15 +269,19 @@ const NestedPanel = React.memo(
                 const { top, left } = (
                     startEvent.current?.target as HTMLDivElement
                 ).parentElement!.getBoundingClientRect();
+                const parent = (startEvent.current?.target as HTMLDivElement).parentElement as HTMLDivElement;
+                const containerWidth = parent.offsetWidth;
+                const containerHeight = parent.offsetHeight;
                 let ratio;
                 if (startEvent.current.side === "bottom") {
-                    ratio = (clientY - top) / startEvent.current.height;
+                    ratio = containerHeight > 0 ? (clientY - top) / containerHeight : 0;
                 } else if (startEvent.current.side === "right") {
-                    ratio = (clientX - left) / startEvent.current.width;
+                    ratio = containerWidth > 0 ? (clientX - left) / containerWidth : 0;
                 } else {
                     return;
                 }
-                onResize && onResize(ratio, index!, startEvent.current.target!);
+                const boundedRatio = Math.max(0, Math.min(1, ratio));
+                onResize && onResize(boundedRatio, index!, startEvent.current.target!);
             },
             [onResize, index],
         );
@@ -242,8 +297,6 @@ const NestedPanel = React.memo(
             saveSizes && saveSizes();
 
             startEvent.current = {
-                width: e.clientX - left,
-                height: e.clientY - top,
                 target: e.currentTarget,
                 side: side,
                 handleMouseMove,
@@ -255,13 +308,15 @@ const NestedPanel = React.memo(
             if (config.kind === "row") {
                 // return {gridTemplateColumns: config.children.map(c => `calc((${100}% - var(--grid-gap) * ${config.children.length - 1}) * ${c.size / 100})`).join(" ")};
                 return {
-                    gridTemplateColumns: config.children.map((c) => `${c.size}fr`).join(" "),
+                    gridTemplateColumns: renderableChildren.map(({ child, childIndex }) =>
+                        (childIndex == 0 ? `${child.size}fr` : `7px ${child.size}fr`)).join(" "),
                 };
             }
             if (config.kind === "column") {
                 // return {gridTemplateRows: config.children.map(c => `calc((${100}% - var(--grid-gap) * ${config.children.length - 1}) * ${c.size / 100})`).join(" ")};
                 return {
-                    gridTemplateRows: config.children.map((c) => `${c.size}fr`).join(" "),
+                    gridTemplateRows: renderableChildren.map(({ child, childIndex }) =>
+                        (childIndex == 0 ? `${child.size}fr` : `7px ${child.size}fr`)).join(" "),
                 };
             }
         };
@@ -269,71 +324,104 @@ const NestedPanel = React.memo(
         const handleResize = useCallback(
             (ratio: number, idx: number, target: HTMLElement) => {
                 if (config.kind === "leaf") return;
-                let size = savedSizes.current[idx] * ratio;
-                let nextSize = savedSizes.current[idx + 1] + (savedSizes.current[idx] - size);
+                const current = renderableChildren[idx];
+                const next = renderableChildren[idx + 1];
+                if (!current || !next) {
+                    return;
+                }
                 const total = savedSizes.current.reduce((a, b) => a + b, 0);
+                if (total <= 0) {
+                    return;
+                }
+                const sizeBefore = savedSizes.current.slice(0, idx).reduce((a, b) => a + b, 0);
+                const pairTotal = savedSizes.current[idx] + savedSizes.current[idx + 1];
+                let size = ratio * total - sizeBefore;
+                size = Math.max(0, Math.min(pairTotal, size));
+                let nextSize = pairTotal - size;
 
                 if (config.kind === "column") {
-                    const headerHeightBefore = getPanelElementMaxHeaderHeight(config.children[idx], panelElements);
-                    const headerHeightAfter = getPanelElementMaxHeaderHeight(config.children[idx + 1], panelElements);
+                    const headerHeightBefore = getPanelElementMaxHeaderHeight(current.child, panelElements);
+                    const headerHeightAfter = getPanelElementMaxHeaderHeight(next.child, panelElements);
                     const parentHeight = panelContentRef.current!.offsetHeight;
+                    if (parentHeight <= 0) {
+                        return;
+                    }
                     if ((size * parentHeight) / total < headerHeightBefore) {
                         size = (headerHeightBefore / parentHeight) * total;
-                        nextSize = savedSizes.current[idx + 1] + (savedSizes.current[idx] - size);
+                        size = Math.max(0, Math.min(pairTotal, size));
+                        nextSize = pairTotal - size;
                     } else if ((nextSize * parentHeight) / total < headerHeightAfter) {
-                        nextSize = (headerHeightAfter / parentHeight) * total;
-                        size = savedSizes.current[idx] + (savedSizes.current[idx + 1] - nextSize);
+                        nextSize = Math.max(0, Math.min(pairTotal, (headerHeightAfter / parentHeight) * total));
+                        size = pairTotal - nextSize;
                     }
                 }
-                config.children[idx].size = size;
-                config.children[idx + 1].size = nextSize;
+                current.child.size = size;
+                next.child.size = nextSize;
 
                 Object.assign(panelContentRef.current!.style, makeStyle());
             },
-            [config],
+            [config, renderableChildren],
         );
 
         const handleSaveSizes = useCallback(() => {
             if (config.kind === "leaf") return;
-            savedSizes.current = config.children.map((child) => child.size);
-        }, [config]);
+            savedSizes.current = renderableChildren.map(({ child }) => child.size);
+        }, [config, renderableChildren]);
 
-        const handleHeaderClick = (i: number) => {
+        const handleHeaderClick = (name: string) => {
             if (config.kind === "leaf") {
+                const tabIndex = config.tabs.findIndex((tab) => tab === name);
+                if (tabIndex === -1) {
+                    return;
+                }
                 forceUpdate();
-                config.tabIndex = i;
+                config.tabIndex = tabIndex;
             }
         };
+
+        const activeTab =
+            config.kind === "leaf"
+                ? (() => {
+                      const selected = config.tabs[config.tabIndex];
+                      if (selected && !isAnchorTab(selected) && leaves[selected]) {
+                          return selected;
+                      }
+                      return getRenderableTabs(config.tabs).find((tab) => leaves[tab]) || null;
+                  })()
+                : null;
+        const leafContent = activeTab ? (
+            <div key={activeTab}>{leaves[activeTab].element}</div>
+        ) : (
+            <div style={{ width: "100%", height: "100%" }} />
+        );
 
         const panelContentRef = useRef<HTMLDivElement>(null);
         const panelRef = useRef<HTMLDivElement>(null);
         return (
-            <div className={`${config.kind} panel`} style={style} ref={panelRef}>
-                {config.kind === "leaf" ? (
-                    <TabHeader config={config} leaves={leaves} onClick={handleHeaderClick} />
-                ) : null}
-                <div className="panel-content" ref={panelContentRef} style={makeStyle()}>
-                    {config.kind === "leaf" ? (
-                        config.tabIndex < config.tabs.length ? (
-                            <div key={config.tabs[config.tabIndex]}>{leaves[config.tabs[config.tabIndex]].element}</div>
+            <>
+                <div className={`${config.kind} panel`} style={style} ref={panelRef}>
+                    {config.kind === "leaf" && getRenderableTabs(config.tabs).length > 0 ? (
+                        <TabHeader config={config} leaves={leaves} onClick={handleHeaderClick} />
+                    ) : null}
+                    <div className="panel-content" ref={panelContentRef} style={makeStyle()}>
+                        {config.kind === "leaf" ? (
+                            leafContent
                         ) : (
-                            <div style={{ width: "100%", height: "100%" }} />
-                        )
-                    ) : (
-                        config.children.map((c, i) => (
-                            <NestedPanel
-                                key={i}
-                                config={c}
-                                leaves={leaves}
-                                saveSizes={handleSaveSizes}
-                                index={i}
-                                onResize={handleResize}
-                                isLast={i === config.children.length - 1}
-                                direction={config.kind}
-                                panelElements={panelElements}
-                            />
-                        ))
-                    )}
+                            renderableChildren.map(({ child, childIndex }, i) => (
+                                <NestedPanel
+                                    key={childIndex}
+                                    config={child}
+                                    leaves={leaves}
+                                    saveSizes={handleSaveSizes}
+                                    index={i}
+                                    onResize={handleResize}
+                                    isLast={i === renderableChildren.length - 1}
+                                    direction={config.kind}
+                                    panelElements={panelElements}
+                                />
+                            ))
+                        )}
+                    </div>
                 </div>
                 {!isLast && direction === "column" && (
                     <div className="resize-border bottom" onMouseDown={(e) => handleMouseDown(e, "bottom")} />
@@ -341,7 +429,7 @@ const NestedPanel = React.memo(
                 {!isLast && direction === "row" && (
                     <div className="resize-border right" onMouseDown={(e) => handleMouseDown(e, "right")} />
                 )}
-            </div>
+            </>
         );
     },
 );
@@ -424,7 +512,8 @@ const Overlay = ({
                         zones.push({ rect, config, index, element });
                     };
                     if (config.kind === "leaf") {
-                        if (!(config.tabs.length == 1 && config.tabs[0] == name)) {
+                        const renderableTabs = getRenderableTabs(config.tabs);
+                        if (!(renderableTabs.length === 1 && renderableTabs[0] === name)) {
                             pushZone("TOP", left, top, width, height / 2);
                             pushZone("BOTTOM", left, top + height / 2, width, height / 2);
                             pushZone("LEFT", left, top, width / 2, height);
@@ -438,24 +527,32 @@ const Overlay = ({
                         }
                         pushZone("TAB", left, top, width, (element.children[0] as HTMLElement).offsetHeight);
                     } else {
-                        const firstTabs = (config.children?.[0] as any)?.tabs || [null];
-                        const lastTabs = (config.children?.[config.children.length - 1] as any)?.tabs || [null];
+                        const renderableChildren = config.children.filter((child) => isRenderableConfig(child));
+                        if (!renderableChildren.length) {
+                            continue;
+                        }
+                        const firstChild = renderableChildren[0];
+                        const lastChild = renderableChildren[renderableChildren.length - 1];
+                        const firstTab = getFirstRenderableTab(firstChild);
+                        const lastTab = getLastRenderableTab(lastChild);
+                        const firstTabCount = getRenderableTabCount(firstChild);
+                        const lastTabCount = getRenderableTabCount(lastChild);
                         if (config.kind === "row" || config === rootConfig) {
-                            const zoneWidth = width / (config.kind === "row" ? config.children.length + 1 : 2);
+                            const zoneWidth = width / (config.kind === "row" ? renderableChildren.length + 1 : 2);
                             // check that the dragged item is not the last item in the row and a single tab
-                            if (config === rootConfig || lastTabs.length > 1 || lastTabs[0] !== name) {
+                            if (config === rootConfig || lastTabCount > 1 || lastTab !== name) {
                                 pushZone("RIGHT", left + width - zoneWidth, top, zoneWidth, height);
                             }
-                            if (config === rootConfig || firstTabs.length > 1 || firstTabs[0] !== name) {
+                            if (config === rootConfig || firstTabCount > 1 || firstTab !== name) {
                                 pushZone("LEFT", left, top, zoneWidth, height);
                             }
                         }
                         if (config.kind === "column" || config === rootConfig) {
-                            const zoneHeight = height / (config.kind === "column" ? config.children.length + 1 : 2);
-                            if (config === rootConfig || lastTabs.length > 1 || lastTabs[0] !== name) {
+                            const zoneHeight = height / (config.kind === "column" ? renderableChildren.length + 1 : 2);
+                            if (config === rootConfig || lastTabCount > 1 || lastTab !== name) {
                                 pushZone("BOTTOM", left, top + height - zoneHeight, width, zoneHeight);
                             }
-                            if (config === rootConfig || firstTabs.length > 1 || firstTabs[0] !== name) {
+                            if (config === rootConfig || firstTabCount > 1 || firstTab !== name) {
                                 pushZone("TOP", left, top, width, zoneHeight);
                             }
                         }
@@ -613,12 +710,20 @@ export function Layout({
     collapseTabsOnMobile?: boolean | string[];
 }) {
     const children_array = React.Children.toArray(children) as React.ReactElement<PanelProps>[];
+    const panelDefinitions = children_array.map((panel, i) => ({
+        name: getPanelName(panel, i),
+        header: panel.props.header,
+        element: panel.props.children as any,
+        place: panel.props.place as PanelPlacement | undefined,
+    }));
+    const panelNames = panelDefinitions.map((panel) => panel.name);
+    const placementByName = new Map(panelDefinitions.map((panel) => [panel.name, panel.place]));
     const namedChildren = Object.fromEntries(
-        children_array.map((c, i) => [
-            c.props.name || (c.key !== null ? c.key.toString().slice(2) : `unnamed-${i}`),
+        panelDefinitions.map((panel) => [
+            panel.name,
             {
-                element: c.props.children as any,
-                header: c.props.header,
+                element: panel.element,
+                header: panel.header,
             },
         ]),
     );
@@ -629,9 +734,9 @@ export function Layout({
             : {
                   kind: "row",
                   size: 1,
-                  children: children_array.map((c, i) => ({
+                  children: panelDefinitions.map((panel) => ({
                       kind: "leaf",
-                      tabs: [c.props.name || (c.key !== null ? c.key.toString().slice(2) : `unnamed-${i}`)],
+                      tabs: [panel.name],
                       tabIndex: 0,
                       size: 100 / children_array.length,
                   })),
@@ -639,7 +744,7 @@ export function Layout({
         if (collapseTabsOnMobile && isMobileDevice()) {
             // If collapseTabsOnMobile is a list, use the names in the list as the first tabs
             // then complete with the rest of the named children
-            const actualTabs = Object.keys(namedChildren);
+            const actualTabs = panelNames;
             const tabs = [
                 ...(Array.isArray(collapseTabsOnMobile)
                     ? collapseTabsOnMobile.filter((name) => actualTabs.includes(name))
@@ -660,13 +765,23 @@ export function Layout({
         return base;
     });
     let config = rootConfig;
+    let nextConfig = rootConfig;
 
-    if (rootConfig.kind !== "leaf" || rootConfig.tabs.length > 0) {
-        const newConfig = filterPanels(Object.keys(namedChildren), rootConfig);
-        if (newConfig !== rootConfig) {
-            config = newConfig || { kind: "leaf", tabs: [], tabIndex: 0, size: 100 };
-            setRootConfig(config);
-        }
+    if (nextConfig.kind !== "leaf" || nextConfig.tabs.length > 0) {
+        nextConfig = filterPanels(panelNames, nextConfig) || { kind: "leaf", tabs: [], tabIndex: 0, size: 100 };
+    }
+
+    const tabs = getLayoutTabs(nextConfig);
+    const missingPanels = panelNames.filter((name) => !tabs.includes(name));
+    if (missingPanels.length > 0) {
+        missingPanels.forEach((name) => {
+            nextConfig = insertPanel(placementByName.get(name), name, nextConfig);
+        });
+    }
+
+    if (nextConfig !== rootConfig) {
+        config = nextConfig;
+        setRootConfig(nextConfig);
     }
 
     const handleDrop = (zone: Zone, name: string) => {
@@ -676,7 +791,11 @@ export function Layout({
 
     const container = (
         <div className="container">
-            <NestedPanel leaves={namedChildren} config={config} panelElements={panelElements.current} />
+            {isRenderableConfig(config) ? (
+                <NestedPanel leaves={namedChildren} config={config} panelElements={panelElements.current} />
+            ) : (
+                <div style={{ width: "100%", height: "100%" }} />
+            )}
             <Overlay panelElements={panelElements} onDrop={handleDrop} rootConfig={config} />
         </div>
     );

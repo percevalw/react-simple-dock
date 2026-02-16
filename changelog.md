@@ -1,3 +1,11 @@
+## v0.2.4
+
+- Add `Panel.place={{ where, of }}` to declaratively place newly-created panels relative to existing tabs:
+    - `where`: "before-tab" | "after-tab" | "first-tab" | "last-tab" | "left" | "right" | "top" | "bottom"
+    - `of`: the key of an existing tab to place the new panel relative to.
+- Add "anchor" panels (only in the layout config, not rendered) to be able to specify anchor to place new panels relative to.
+- Improve resizing behavior for collapsed panels, and allow scroll behavior for tab headers when there are too many to fit in the available space.
+
 ## v0.2.0
 
 - Pret: Refacto for pret>=v0.2.0

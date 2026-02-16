@@ -35,7 +35,6 @@ body[data-jp-theme-light] {
 }
 
 .resize-border {
-    position: absolute;
     background-color: var(--sd-background-color, #fff);
     opacity: 0;
     z-index: 10;
@@ -43,21 +42,19 @@ body[data-jp-theme-light] {
 
 .resize-border:hover {
     opacity: 0.8;
+    border: 1px solid var(--sd-background-color, #fff);
+    box-sizing: border-box;
 }
 
 .resize-border.bottom {
-    bottom: calc(0px - var(--sd-grid-gap));
-    left: 0;
-    right: 0;
-    height: calc((var(--sd-grid-gap)));
+    height: 100%;
+    width: 100%;
     cursor: row-resize;
 }
 
 .resize-border.right {
-    top: 0;
-    bottom: 0;
-    right: calc(0px - var(--sd-grid-gap));
-    width: calc((var(--sd-grid-gap)));
+    height: 100%;
+    width: 100%;
     cursor: col-resize;
 }
 
@@ -91,6 +88,7 @@ body[data-jp-theme-light] {
     height: 100%;
     width: 100%;
     background: var(--sd-background-color);
+    overflow-x: hidden;
 }
 
 .panel.leaf {
@@ -100,7 +98,6 @@ body[data-jp-theme-light] {
 .row > .panel-content,
 .column > .panel-content {
     display: grid;
-    grid-gap: var(--sd-grid-gap);
     position: absolute;
     left: 0;
     top: 0;
@@ -125,12 +122,23 @@ body[data-jp-theme-light] {
     overflow: auto;
 }
 
+.leaf > div:nth-child(1) {
+    padding-right: 0px;
+}
+
 /* TAB HEADER */
 
 .tab-header {
     display: flex;
     flex-direction: row;
     height: var(--sd-header-height);
+    width: 100%;
+    overflow: auto;
+    -ms-overflow-style: none; /* Internet Explorer 10+ */
+    scrollbar-width: none; /* Firefox, Safari 18.2+, Chromium 121+ */
+}
+.tab-header::-webkit-scrollbar {
+    display: none; /* Older Safari and Chromium */
 }
 
 .tab-header-border {

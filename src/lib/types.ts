@@ -51,6 +51,11 @@ export type DefaultContainerConfig = {
 };
 export type DefaultLayoutConfig = string | DefaultLeafConfig | DefaultContainerConfig | DefaultLayoutConfig[];
 
+export type PanelPlacement = {
+  where: "before-tab" | "after-tab" | "first-tab" | "last-tab" | "left" | "right" | "top" | "bottom";
+  of: string;
+};
+
 /**
  * Properties for a panel component.
  *
@@ -60,6 +65,7 @@ export type PanelProps = {
   children: React.ReactNode;
   name?: string;
   header?: React.ReactNode;
+  place?: PanelPlacement;
 };
 
 /**
