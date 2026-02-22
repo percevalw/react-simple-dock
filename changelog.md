@@ -1,3 +1,7 @@
+## v0.2.6
+
+- Removed spurious debug log
+
 ## v0.2.5
 
 - Improve drag and drop behavior

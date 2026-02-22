@@ -233,7 +233,6 @@ const NestedPanel = React.memo(
                 : config.children
                       .filter((child) => isRenderableConfig(child))
                       .map((child, childIndex) => ({ child, childIndex }));
-        console.log("RENDERABLE CHILDREN", renderableChildren);
 
         useEffect(() => {
             const handleMouseUp = (e: MouseEvent) => {
