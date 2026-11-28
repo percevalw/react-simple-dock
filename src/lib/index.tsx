@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DndProvider, useDrag, useDrop, useDragDropManager } from "react-dnd";
 import "./index.css";
 import {
@@ -12,13 +12,75 @@ import {
     DefaultContainerConfig,
     DefaultLayoutConfig,
 } from "./types";
-import { filterPanels, getLayoutTabs, insertPanel, isAnchorTab, movePanel } from "./utils";
+import {
+    countExpandedLeaves,
+    filterPanels,
+    getLayoutTabs,
+    getRenderableTabs,
+    insertPanel,
+    isAnchorTab,
+    isCollapsedConfig,
+    isRenderableConfig,
+    movePanel,
+    updateLeaf,
+} from "./utils";
 import { HTML5Backend } from "react-dnd-html5-backend";
 
-function useForceUpdate() {
-    const [value, setValue] = useState(0); // integer state
-    return () => setValue((value) => value + 1); // update state to force render
-}
+type Axis = "row" | "column";
+
+type Leaves = { [key: string]: { element: React.ReactNode; header?: React.ReactNode } };
+
+/**
+ * Values shared by the panels of a layout: the panel contents, the DOM element of each rendered config (read by
+ * resizing and by the drop zones) and the actions triggered from the tab headers
+ */
+const DockContext = React.createContext<{
+    leaves: Leaves;
+    panelElements: Map<LayoutConfig, HTMLDivElement>;
+    root: LayoutConfig;
+    select: (name: string) => void;
+    toggleCollapse: (name: string) => void;
+}>(null as any);
+
+// Stroke paths (24x24 view box) of the subtle icons that end each panel header
+const ICON_PATHS = {
+    collapse: "M5 12h14",
+    expand: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
+};
+
+const HeaderAction = ({
+    icon,
+    title,
+    onClick,
+}: {
+    icon: keyof typeof ICON_PATHS;
+    title: string;
+    onClick: () => void;
+}) => (
+    <button
+        type="button"
+        className={`tab-action tab-action__${icon}`}
+        title={title}
+        aria-label={title}
+        onClick={(e) => {
+            e.stopPropagation();
+            onClick();
+        }}
+    >
+        <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        >
+            <path d={ICON_PATHS[icon]} />
+        </svg>
+    </button>
+);
 
 const isMobileDevice = (): boolean => {
     if (typeof window === "undefined" || typeof navigator === "undefined") return false;
@@ -61,7 +123,7 @@ function normalizeConfig(
         const leaf = config as DefaultLeafConfig;
         const tabIndex = typeof leaf.tabIndex === "number" ? leaf.tabIndex : 0;
         const size = typeof leaf.size === "number" ? leaf.size : 100 / siblingsCount;
-        return { kind: "leaf", tabs: leaf.tabs, tabIndex, size, nesting: leaf.nesting };
+        return { kind: "leaf", tabs: leaf.tabs, tabIndex, size, collapsed: leaf.collapsed, nesting: leaf.nesting };
     }
     const container = config as DefaultContainerConfig;
     const kind = container.kind || default_kind;
@@ -74,15 +136,6 @@ function normalizeConfig(
 
 const getPanelName = (panel: React.ReactElement<PanelProps>, index: number) =>
     panel.props.name || (panel.key !== null ? panel.key.toString().slice(2) : `unnamed-${index}`);
-
-const getRenderableTabs = (tabs: string[]) => tabs.filter((tab) => !isAnchorTab(tab));
-
-const isRenderableConfig = (config: LayoutConfig): boolean => {
-    if (config.kind === "leaf") {
-        return getRenderableTabs(config.tabs).length > 0;
-    }
-    return config.children.some((child) => isRenderableConfig(child));
-};
 
 const getFirstRenderableTab = (config: LayoutConfig): string | null => {
     if (config.kind === "leaf") {
@@ -157,282 +210,179 @@ const TabHandle = ({
     );
 };
 
-const TabHeader = ({
-    config,
-    onClick,
-    leaves,
-}: {
-    config: LeafLayoutConfig;
-    onClick: (name: string) => void;
-    leaves: {
-        [key: string]: { element: React.ReactNode; header?: React.ReactNode };
-    };
-}) => {
+/**
+ * Tab bar of a leaf, followed by the icons of the panel actions. When the leaf is collapsed, this bar is the whole
+ * panel (a vertical strip in a row) and clicking a tab expands the panel on that tab.
+ */
+const TabHeader = ({ config, collapsible }: { config: LeafLayoutConfig; collapsible: boolean }) => {
+    const { leaves, select, toggleCollapse } = useContext(DockContext);
     const renderableTabs = getRenderableTabs(config.tabs);
     const selectedTab = config.tabs[config.tabIndex];
     return (
-        <div>
-            <div className="tab-header">
-                {renderableTabs
-                    .map((tab) => [
-                        <div
-                            key={`${tab}-placeholder`}
-                            className="tab-placeholder"
-                            style={{ width: "0px" }}
-                            data-panel-name={tab}
-                        />,
-                        <TabHandle key={tab} name={tab} visible={selectedTab === tab} onClick={onClick}>
-                            {leaves[tab]?.header || tab}
-                        </TabHandle>,
-                    ])
-                    .flat()}
-                <div className="tab-placeholder" />
+        <div className="tab-header-wrapper">
+            <div className="tab-header-row">
+                <div className="tab-header">
+                    {renderableTabs
+                        .map((tab) => [
+                            <div
+                                key={`${tab}-placeholder`}
+                                className="tab-placeholder"
+                                style={{ width: "0px" }}
+                                data-panel-name={tab}
+                            />,
+                            <TabHandle key={tab} name={tab} visible={selectedTab === tab} onClick={select}>
+                                {leaves[tab]?.header || tab}
+                            </TabHandle>,
+                        ])
+                        .flat()}
+                    <div className="tab-placeholder" />
+                </div>
+                <div className="tab-actions">
+                    {collapsible && (
+                        <HeaderAction
+                            icon={config.collapsed ? "expand" : "collapse"}
+                            title={config.collapsed ? "Expand panel" : "Collapse panel"}
+                            onClick={() => toggleCollapse(renderableTabs[0])}
+                        />
+                    )}
+                </div>
             </div>
-            <div className="tab-header-border" />
-            <div className="tab-header-bottom" />
+            {!config.collapsed && (
+                <>
+                    <div className="tab-header-border" />
+                    <div className="tab-header-bottom" />
+                </>
+            )}
         </div>
     );
 };
 
-const NestedPanel = React.memo(
-    ({
-        leaves,
-        config,
-        index,
-        onResize,
-        saveSizes,
-        isLast,
-        direction,
-        style,
-        panelElements,
-    }: {
-        leaves: {
-            [key: string]: { element: React.ReactNode; header?: React.ReactNode };
+/**
+ * Renders a config node: a leaf with its tab header and active tab, or a row/column grid of its children separated
+ * by resize borders.
+ *
+ * `axis` is the direction of the parent container, the one along which a collapsed panel shrinks into a strip. It is
+ * undefined for the root of a window, which cannot collapse. Inside a container whose panels are all collapsed, the
+ * container itself is a strip of its parent, so its children inherit the parent axis and share the strip evenly.
+ */
+const NestedPanel = React.memo(({ config, axis }: { config: LayoutConfig; axis?: Axis }) => {
+    const { leaves, panelElements, root } = useContext(DockContext);
+    const panelRef = useRef<HTMLDivElement>(null);
+    const panelContentRef = useRef<HTMLDivElement>(null);
+
+    useLayoutEffect(() => {
+        panelElements.set(config, panelRef.current!);
+        return () => {
+            panelElements.delete(config);
         };
-        config: LayoutConfig;
-        index?: number;
-        onResize?: (ratio: number, i: number, target: HTMLElement) => void;
-        saveSizes?: () => void;
-        isLast?: boolean;
-        direction?: "row" | "column";
-        style?: { [key: string]: any };
-        panelElements: Map<LayoutConfig, HTMLDivElement>;
-    }) => {
-        const startEvent = useRef<{
-            target: HTMLElement;
-            side: string;
-            handleMouseMove: any;
-            size: number;
-        } | null>(null);
-        const savedSizes = useRef<number[]>([]);
+    }, [config]);
 
-        const forceUpdate = useForceUpdate();
-        const renderableChildren =
-            config.kind === "leaf"
-                ? []
-                : config.children
-                      .filter((child) => isRenderableConfig(child))
-                      .map((child, childIndex) => ({ child, childIndex }));
-
-        useEffect(() => {
-            const handleMouseUp = (e: MouseEvent) => {
-                document.removeEventListener("mousemove", startEvent.current?.handleMouseMove);
-                if (startEvent.current) {
-                    e.preventDefault();
-                }
-                startEvent.current = null;
-            };
-            document.addEventListener("mouseup", handleMouseUp);
-
-            // Make sure to remove event listener on component unmount
-            return () => {
-                document.removeEventListener("mouseup", handleMouseUp);
-                document.removeEventListener("mousemove", startEvent.current?.handleMouseMove);
-            };
-        }, []);
-
-        useLayoutEffect(() => {
-            panelElements.set(config, panelRef.current!);
-            return () => {
-                panelElements.delete(config);
-            };
-        }, [config]);
-
-        const handleMouseMove = useCallback(
-            (e: MouseEvent) => {
-                if (!startEvent.current) {
-                    return;
-                }
-                e.preventDefault();
-                const { clientX, clientY } = e;
-                // get Panel top left corner
-                const { top, left } = (
-                    startEvent.current?.target as HTMLDivElement
-                ).parentElement!.getBoundingClientRect();
-                const parent = (startEvent.current?.target as HTMLDivElement).parentElement as HTMLDivElement;
-                const containerWidth = parent.offsetWidth;
-                const containerHeight = parent.offsetHeight;
-                let ratio;
-                if (startEvent.current.side === "bottom") {
-                    ratio = containerHeight > 0 ? (clientY - top) / containerHeight : 0;
-                } else if (startEvent.current.side === "right") {
-                    ratio = containerWidth > 0 ? (clientX - left) / containerWidth : 0;
-                } else {
-                    return;
-                }
-                const boundedRatio = Math.max(0, Math.min(1, ratio));
-                onResize && onResize(boundedRatio, index!, startEvent.current.target!);
-            },
-            [onResize, index],
-        );
-
-        const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>, side: string) => {
-            if (startEvent.current) {
-                return;
-            }
-            document.addEventListener("mousemove", handleMouseMove);
-            const { top, left } = (e.currentTarget as HTMLDivElement).parentElement!.getBoundingClientRect();
-            e.preventDefault();
-
-            saveSizes && saveSizes();
-
-            startEvent.current = {
-                target: e.currentTarget,
-                side: side,
-                handleMouseMove,
-                size: config.size,
-            };
-        };
-
-        const makeStyle = () => {
-            if (config.kind === "row") {
-                // return {gridTemplateColumns: config.children.map(c => `calc((${100}% - var(--grid-gap) * ${config.children.length - 1}) * ${c.size / 100})`).join(" ")};
-                return {
-                    gridTemplateColumns: renderableChildren.map(({ child, childIndex }) =>
-                        (childIndex == 0 ? `${child.size}fr` : `7px ${child.size}fr`)).join(" "),
-                };
-            }
-            if (config.kind === "column") {
-                // return {gridTemplateRows: config.children.map(c => `calc((${100}% - var(--grid-gap) * ${config.children.length - 1}) * ${c.size / 100})`).join(" ")};
-                return {
-                    gridTemplateRows: renderableChildren.map(({ child, childIndex }) =>
-                        (childIndex == 0 ? `${child.size}fr` : `7px ${child.size}fr`)).join(" "),
-                };
-            }
-        };
-
-        const handleResize = useCallback(
-            (ratio: number, idx: number, target: HTMLElement) => {
-                if (config.kind === "leaf") return;
-                const current = renderableChildren[idx];
-                const next = renderableChildren[idx + 1];
-                if (!current || !next) {
-                    return;
-                }
-                const total = savedSizes.current.reduce((a, b) => a + b, 0);
-                if (total <= 0) {
-                    return;
-                }
-                const sizeBefore = savedSizes.current.slice(0, idx).reduce((a, b) => a + b, 0);
-                const pairTotal = savedSizes.current[idx] + savedSizes.current[idx + 1];
-                let size = ratio * total - sizeBefore;
-                size = Math.max(0, Math.min(pairTotal, size));
-                let nextSize = pairTotal - size;
-
-                if (config.kind === "column") {
-                    const headerHeightBefore = getPanelElementMaxHeaderHeight(current.child, panelElements);
-                    const headerHeightAfter = getPanelElementMaxHeaderHeight(next.child, panelElements);
-                    const parentHeight = panelContentRef.current!.offsetHeight;
-                    if (parentHeight <= 0) {
-                        return;
-                    }
-                    if ((size * parentHeight) / total < headerHeightBefore) {
-                        size = (headerHeightBefore / parentHeight) * total;
-                        size = Math.max(0, Math.min(pairTotal, size));
-                        nextSize = pairTotal - size;
-                    } else if ((nextSize * parentHeight) / total < headerHeightAfter) {
-                        nextSize = Math.max(0, Math.min(pairTotal, (headerHeightAfter / parentHeight) * total));
-                        size = pairTotal - nextSize;
-                    }
-                }
-                current.child.size = size;
-                next.child.size = nextSize;
-
-                Object.assign(panelContentRef.current!.style, makeStyle());
-            },
-            [config, renderableChildren],
-        );
-
-        const handleSaveSizes = useCallback(() => {
-            if (config.kind === "leaf") return;
-            savedSizes.current = renderableChildren.map(({ child }) => child.size);
-        }, [config, renderableChildren]);
-
-        const handleHeaderClick = (name: string) => {
-            if (config.kind === "leaf") {
-                const tabIndex = config.tabs.findIndex((tab) => tab === name);
-                if (tabIndex === -1) {
-                    return;
-                }
-                forceUpdate();
-                config.tabIndex = tabIndex;
-            }
-        };
-
+    if (config.kind === "leaf") {
+        const selected = config.tabs[config.tabIndex];
         const activeTab =
-            config.kind === "leaf"
-                ? (() => {
-                      const selected = config.tabs[config.tabIndex];
-                      if (selected && !isAnchorTab(selected) && leaves[selected]) {
-                          return selected;
-                      }
-                      return getRenderableTabs(config.tabs).find((tab) => leaves[tab]) || null;
-                  })()
-                : null;
-        const leafContent = activeTab ? (
-            <div key={activeTab}>{leaves[activeTab].element}</div>
-        ) : (
-            <div style={{ width: "100%", height: "100%" }} />
-        );
-
-        const panelContentRef = useRef<HTMLDivElement>(null);
-        const panelRef = useRef<HTMLDivElement>(null);
+            selected && !isAnchorTab(selected) && leaves[selected]
+                ? selected
+                : getRenderableTabs(config.tabs).find((tab) => leaves[tab]) || null;
+        // We keep at least one expanded panel in the window, otherwise the strips would float in an empty layout
+        const collapsible = axis !== undefined && (!!config.collapsed || countExpandedLeaves(root) > 1);
         return (
-            <>
-                <div className={`${config.kind} panel`} style={style} ref={panelRef}>
-                    {config.kind === "leaf" && getRenderableTabs(config.tabs).length > 0 ? (
-                        <TabHeader config={config} leaves={leaves} onClick={handleHeaderClick} />
-                    ) : null}
-                    <div className="panel-content" ref={panelContentRef} style={makeStyle()}>
-                        {config.kind === "leaf" ? (
-                            leafContent
-                        ) : (
-                            renderableChildren.map(({ child, childIndex }, i) => (
-                                <NestedPanel
-                                    key={childIndex}
-                                    config={child}
-                                    leaves={leaves}
-                                    saveSizes={handleSaveSizes}
-                                    index={i}
-                                    onResize={handleResize}
-                                    isLast={i === renderableChildren.length - 1}
-                                    direction={config.kind}
-                                    panelElements={panelElements}
-                                />
-                            ))
-                        )}
-                    </div>
+            <div className={`leaf panel${config.collapsed ? ` collapsed collapsed-${axis}` : ""}`} ref={panelRef}>
+                {getRenderableTabs(config.tabs).length > 0 ? (
+                    <TabHeader config={config} collapsible={collapsible} />
+                ) : null}
+                {/* The content stays mounted while collapsed so that it keeps its state */}
+                <div className="panel-content" style={config.collapsed ? { display: "none" } : undefined}>
+                    {activeTab ? (
+                        <div key={activeTab}>{leaves[activeTab].element}</div>
+                    ) : (
+                        <div style={{ width: "100%", height: "100%" }} />
+                    )}
                 </div>
-                {!isLast && direction === "column" && (
-                    <div className="resize-border bottom" onMouseDown={(e) => handleMouseDown(e, "bottom")} />
-                )}
-                {!isLast && direction === "row" && (
-                    <div className="resize-border right" onMouseDown={(e) => handleMouseDown(e, "right")} />
-                )}
-            </>
+            </div>
         );
-    },
-);
+    }
+
+    const children = config.children.filter((child) => isRenderableConfig(child));
+    const stripAxis = axis !== undefined && isCollapsedConfig(config) ? axis : undefined;
+    const horizontal = config.kind === "row";
+
+    // Expanded panels share the space by their size, collapsed ones take the size of their strip
+    const makeStyle = () => {
+        const tracks = children
+            .map((child) => (stripAxis ? "1fr" : isCollapsedConfig(child) ? "max-content" : `${child.size}fr`))
+            .join(" 7px ");
+        return horizontal ? { gridTemplateColumns: tracks } : { gridTemplateRows: tracks };
+    };
+
+    // The border after child `idx` resizes the closest expanded panels on each side, so that a collapsed panel
+    // between two expanded ones keeps its strip while the user resizes its neighbors
+    const getResizedPair = (idx: number) => {
+        const before = children
+            .slice(0, idx + 1)
+            .reverse()
+            .find((child) => !isCollapsedConfig(child));
+        const after = children.slice(idx + 1).find((child) => !isCollapsedConfig(child));
+        return stripAxis || !before || !after ? null : [before, after];
+    };
+
+    const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>, idx: number) => {
+        const pair = getResizedPair(idx);
+        if (!pair) return;
+        e.preventDefault();
+        const [before, after] = pair;
+        const getPixelSize = (child: LayoutConfig) => {
+            const rect = panelElements.get(child)!.getBoundingClientRect();
+            return horizontal ? rect.width : rect.height;
+        };
+        const start = horizontal ? e.clientX : e.clientY;
+        const startBefore = getPixelSize(before);
+        const pairPixels = startBefore + getPixelSize(after);
+        const pairSize = before.size + after.size;
+        if (pairPixels <= 0) return;
+        // In a column, both panels keep at least the height of their tab headers
+        const minBefore = horizontal ? 0 : getPanelElementMaxHeaderHeight(before, panelElements);
+        const minAfter = horizontal ? 0 : getPanelElementMaxHeaderHeight(after, panelElements);
+
+        // Since fr tracks split the free space by their ratio, the pair keeps its total size and only the
+        // ratio between the two panels changes
+        const handleMouseMove = (event: MouseEvent) => {
+            event.preventDefault();
+            const position = horizontal ? event.clientX : event.clientY;
+            const pixels = Math.max(minBefore, Math.min(pairPixels - minAfter, startBefore + position - start));
+            before.size = (pairSize * pixels) / pairPixels;
+            after.size = pairSize - before.size;
+            Object.assign(panelContentRef.current!.style, makeStyle());
+        };
+        // The listeners go on the document of the border, which may be another window than the main one
+        const doc = e.currentTarget.ownerDocument;
+        const handleMouseUp = () => {
+            doc.removeEventListener("mousemove", handleMouseMove);
+            doc.removeEventListener("mouseup", handleMouseUp);
+        };
+        doc.addEventListener("mousemove", handleMouseMove);
+        doc.addEventListener("mouseup", handleMouseUp);
+    };
+
+    return (
+        <div className={`${config.kind} panel${stripAxis ? ` collapsed collapsed-${stripAxis}` : ""}`} ref={panelRef}>
+            <div className="panel-content" ref={panelContentRef} style={makeStyle()}>
+                {children.map((child, i) => (
+                    <React.Fragment key={config.children.indexOf(child)}>
+                        {i > 0 && (
+                            <div
+                                className={`resize-border ${horizontal ? "right" : "bottom"}${
+                                    getResizedPair(i - 1) ? "" : " disabled"
+                                }`}
+                                onMouseDown={(e) => handleMouseDown(e, i - 1)}
+                            />
+                        )}
+                        <NestedPanel config={child} axis={stripAxis || config.kind} />
+                    </React.Fragment>
+                ))}
+            </div>
+        </div>
+    );
+});
 
 const Overlay = ({
     panelElements,
@@ -512,6 +462,10 @@ const Overlay = ({
                         zones.push({ rect, config, index, element });
                     };
                     if (config.kind === "leaf") {
+                        // A collapsed strip is too thin to show where a tab would land
+                        if (config.collapsed) {
+                            continue;
+                        }
                         const renderableTabs = getRenderableTabs(config.tabs);
                         if (!(renderableTabs.length === 1 && renderableTabs[0] === name)) {
                             pushZone("TOP", left, top, width, height / 2);
@@ -789,15 +743,33 @@ export function Layout({
         setRootConfig(newConfig!);
     };
 
+    // Selecting a tab also expands its panel, which is how a click on a collapsed strip unfolds it
+    const select = (name: string) =>
+        setRootConfig((root) =>
+            updateLeaf(root, name, (leaf) => ({ ...leaf, tabIndex: leaf.tabs.indexOf(name), collapsed: false })),
+        );
+    const toggleCollapse = (name: string) =>
+        setRootConfig((root) => updateLeaf(root, name, (leaf) => ({ ...leaf, collapsed: !leaf.collapsed })));
+
     const container = (
-        <div className="container">
-            {isRenderableConfig(config) ? (
-                <NestedPanel leaves={namedChildren} config={config} panelElements={panelElements.current} />
-            ) : (
-                <div style={{ width: "100%", height: "100%" }} />
-            )}
-            <Overlay panelElements={panelElements} onDrop={handleDrop} rootConfig={config} />
-        </div>
+        <DockContext.Provider
+            value={{
+                leaves: namedChildren,
+                panelElements: panelElements.current,
+                root: config,
+                select,
+                toggleCollapse,
+            }}
+        >
+            <div className="container">
+                {isRenderableConfig(config) ? (
+                    <NestedPanel config={config} />
+                ) : (
+                    <div style={{ width: "100%", height: "100%" }} />
+                )}
+                <Overlay panelElements={panelElements} onDrop={handleDrop} rootConfig={config} />
+            </div>
+        </DockContext.Provider>
     );
     if (wrapDnd) {
         return <DndProvider backend={HTML5Backend}>{container}</DndProvider>;
