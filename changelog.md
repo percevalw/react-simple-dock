@@ -1,3 +1,12 @@
+## Unreleased
+
+- Collapse a panel in place with the icon at the end of its header: the panel shrinks into a strip of its tab
+  headers right where it sits (a vertical strip in a row, a horizontal one in a column) and its siblings take the
+  freed space. Clicking a tab of the strip expands the panel on that tab. When all the panels of a column or row are
+  collapsed, the column or row itself becomes a strip, so that its siblings get the space. In a top | collapsed |
+  bottom column, dragging a border next to the strip resizes the top and bottom panels and the strip keeps its height.
+- Leaf configs accept `collapsed: true` to start collapsed, e.g. `{"tabs": ["notes"], "collapsed": True}` in Python.
+
 ## v0.2.6
 
 - Removed spurious debug log

@@ -52,6 +52,53 @@ export const getLayoutTabs = (inside: LayoutConfig): string[] => {
     return inside.children.flatMap((child) => getLayoutTabs(child));
 };
 
+export const getRenderableTabs = (tabs: string[]) => tabs.filter((tab) => !isAnchorTab(tab));
+
+export const isRenderableConfig = (config: LayoutConfig): boolean => {
+    if (config.kind === "leaf") {
+        return getRenderableTabs(config.tabs).length > 0;
+    }
+    return config.children.some((child) => isRenderableConfig(child));
+};
+
+/**
+ * Replaces the leaf that holds the tab `name` with `update(leaf)`, copying only the containers on its path so that
+ * the other nodes keep their identity (and their sizes changed in place by resizing)
+ */
+export const updateLeaf = (
+    inside: LayoutConfig,
+    name: string,
+    update: (leaf: LeafLayoutConfig) => LeafLayoutConfig,
+): LayoutConfig => {
+    if (inside.kind === "leaf") {
+        return inside.tabs.includes(name) ? update(inside) : inside;
+    }
+    const children = inside.children.map((child) => updateLeaf(child, name, update));
+    return children.some((child, i) => child !== inside.children[i]) ? { ...inside, children } : inside;
+};
+
+/**
+ * A leaf is collapsed when the user folded it, and a container when all of its rendered panels are collapsed, in
+ * which case its parent gives it a strip instead of a share of the space
+ */
+export const isCollapsedConfig = (config: LayoutConfig): boolean => {
+    if (config.kind === "leaf") {
+        return !!config.collapsed;
+    }
+    const children = config.children.filter(isRenderableConfig);
+    return children.length > 0 && children.every(isCollapsedConfig);
+};
+
+/**
+ * Counts the expanded leaves that show at least one tab, used to keep at least one panel expanded per window
+ */
+export const countExpandedLeaves = (config: LayoutConfig): number => {
+    if (config.kind === "leaf") {
+        return !config.collapsed && isRenderableConfig(config) ? 1 : 0;
+    }
+    return config.children.reduce((count, child) => count + countExpandedLeaves(child), 0);
+};
+
 const cloneLayout = (inside: LayoutConfig): LayoutConfig => {
     if (inside.kind === "leaf") {
         return {

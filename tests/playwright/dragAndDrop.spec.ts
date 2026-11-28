@@ -4,7 +4,7 @@ test("drag and drop", async ({ page }, testInfo) => {
     await page.goto("http://localhost:3000");
 
     await page.getByRole("button", { name: "Add a new view" }).click();
-    const element = page.locator(".tab-header .tab-handle", { hasText: "panel-5" }).first();
+    const element = page.locator(".tab-header .tab-handle", { hasText: "panel-6" }).first();
     await expect(element).toBeVisible();
 
     await expect(page).toHaveScreenshot("initial.png", { maxDiffPixelRatio: 0.01 });

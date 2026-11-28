@@ -58,6 +58,15 @@ body[data-jp-theme-light] {
     cursor: col-resize;
 }
 
+/* A border between collapsed panels has no expanded panel to resize on one of its sides */
+.resize-border.disabled {
+    cursor: default;
+}
+
+.resize-border.disabled:hover {
+    opacity: 0;
+}
+
 .container {
     width: 100%;
     height: 100%;
@@ -128,11 +137,17 @@ body[data-jp-theme-light] {
 
 /* TAB HEADER */
 
+.tab-header-row {
+    display: flex;
+    flex-direction: row;
+}
+
 .tab-header {
     display: flex;
     flex-direction: row;
     height: var(--sd-header-height);
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     overflow: auto;
     -ms-overflow-style: none; /* Internet Explorer 10+ */
     scrollbar-width: none; /* Firefox, Safari 18.2+, Chromium 121+ */
@@ -154,8 +169,6 @@ body[data-jp-theme-light] {
     background: var(--sd-tab-background-color, white);
     height: 3px;
     z-index: 2;
-    border: solid var(--sd-tab-border-color, #bdbdbd);
-    border-width: 0 1px 1px 1px;
     /*
     Why did I put this ? It messes up the overall width of the layout
     margin-left: -1px;
@@ -179,7 +192,7 @@ body[data-jp-theme-light] {
     border: solid var(--sd-tab-border-color, #bdbdbd);
     border-width: 1px 1px 1px 1px;
     /* Too overlap the border of the next handle and avoid double borders */
-    margin-right: -1px;
+    margin-inline-end: -1px;
     z-index: 1;
 }
 
@@ -200,4 +213,75 @@ body[data-jp-theme-light] {
     left: 0;
     right: 0;
     height: 2px;
+}
+
+/* PANEL ACTIONS */
+
+.tab-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    padding: 0 3px;
+}
+
+.tab-action {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: var(--sd-text-color, #000);
+    opacity: 0.35;
+    cursor: pointer;
+}
+
+.tab-action:hover {
+    opacity: 0.9;
+    background: var(--sd-header-border-color, #e6e6e6);
+}
+
+/* COLLAPSED PANELS */
+
+.panel.leaf.collapsed {
+    box-sizing: border-box;
+    border: 1px solid var(--sd-tab-border-color, #bdbdbd);
+    background: var(--sd-tab-background-color, white);
+    overflow: hidden;
+}
+
+/* The strip already has a frame, so its tabs only keep the separator after them */
+.panel.collapsed .tab-handle {
+    border-width: 0;
+    border-inline-end-width: 1px;
+    margin-inline-end: 0;
+    cursor: pointer;
+}
+
+/* A container of collapsed panels takes the size of its strips, so its grid stays in the flow */
+.row.collapsed > .panel-content,
+.column.collapsed > .panel-content {
+    position: relative;
+}
+
+/* In a row, a collapsed panel is a vertical strip that reads from top to bottom */
+.panel.collapsed-row > .tab-header-wrapper {
+    writing-mode: vertical-rl;
+    flex: 1;
+    min-height: 0;
+}
+
+.panel.collapsed-row .tab-header {
+    height: auto;
+}
+
+.panel.collapsed-row .tab-handle.tab-handle__visible:before {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: auto;
+    width: 2px;
+    height: auto;
 }

@@ -4,7 +4,8 @@
 [![npm - react-simple-dock](https://img.shields.io/npm/v/react-simple-dock?style=flat-square&color=blue)](https://www.npmjs.com/package/react-simple-dock)
 [![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/percevalw/react-simple-dock/test.yml?style=flat-square)](https://github.com/percevalw/react-simple-dock/actions/workflows/test.yml)
 
-A set of React components to create a dockable interface, allowing to arrange and resize tabs.
+A set of React components to create a dockable interface, allowing to arrange and resize tabs, and collapse panels in
+place.
 
 ## Installation of the javascript package
 
@@ -40,7 +41,7 @@ const DEFAULT_CONFIG = {
             size: 50,
             children: [
                 { kind: "leaf", tabs: ["Panel 1"], tabIndex: 0, size: 50 },
-                { kind: "leaf", tabs: ["Panel 2"], tabIndex: 0, size: 50 },
+                { kind: "leaf", tabs: ["Panel 2"], tabIndex: 0, size: 50, collapsed: true },
             ],
         },
         { kind: "leaf", tabs: ["Panel 3"], tabIndex: 0, size: 50 },

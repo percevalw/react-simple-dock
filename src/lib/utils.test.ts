@@ -1,4 +1,4 @@
-import { filterPanels, insertPanel } from "./utils";
+import { filterPanels, insertPanel, isCollapsedConfig, updateLeaf } from "./utils";
 import { LayoutConfig } from "./types";
 
 describe("filterPanels", () => {
@@ -77,5 +77,25 @@ describe("insertPanel", () => {
 
         expect(updated.kind).toBe("leaf");
         expect((updated as any).tabs).toEqual(["Panel 1", "Panel 2", "Panel 3", "Panel 4"]);
+    });
+});
+
+describe("isCollapsedConfig", () => {
+    it("collapses a container only when all of its rendered panels are collapsed", () => {
+        const config: LayoutConfig = {
+            kind: "column",
+            size: 100,
+            children: [
+                { kind: "leaf", tabs: ["Panel 1"], tabIndex: 0, size: 50, collapsed: true },
+                { kind: "leaf", tabs: ["Panel 2"], tabIndex: 0, size: 50 },
+                { kind: "leaf", tabs: ["@anchor-1"], tabIndex: 0, size: 50 },
+            ],
+        };
+        expect(isCollapsedConfig(config)).toBe(false);
+
+        const collapsed = updateLeaf(config, "Panel 2", (leaf) => ({ ...leaf, collapsed: true }));
+        expect(isCollapsedConfig(collapsed)).toBe(true);
+        // The untouched leaves keep their identity
+        expect((collapsed as any).children[0]).toBe((config as any).children[0]);
     });
 });

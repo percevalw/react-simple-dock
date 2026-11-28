@@ -4,12 +4,14 @@ import React from "react";
  * Leaf layout configuration.
  *
  * Represents a panel that contains one or more tabs along with the current tab index and its size.
+ * A collapsed panel only shows its tab headers as a thin strip, in place.
  */
 export type LeafLayoutConfig = {
   kind: "leaf";
   tabs: string[];
   tabIndex: number;
   size: number;
+  collapsed?: boolean;
   nesting?: number;
 };
 
@@ -41,6 +43,7 @@ export type DefaultLeafConfig = {
   tabs: string[];
   tabIndex?: number;
   size?: number;
+  collapsed?: boolean;
   nesting?: number;
 };
 export type DefaultContainerConfig = {

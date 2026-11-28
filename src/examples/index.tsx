@@ -32,11 +32,12 @@ const DEFAULT_CONFIG = {
             kind: "column",
             size: 50,
             children: [
-                { kind: "leaf", tabs: ["panel-1", "@anchor-1"], tabIndex: 0, size: 50 },
-                { kind: "leaf", tabs: ["panel-2"], tabIndex: 0, size: 50 },
+                { kind: "leaf", tabs: ["panel-1", "@anchor-1"], tabIndex: 0, size: 40 },
+                { kind: "leaf", tabs: ["panel-2"], tabIndex: 0, size: 30 },
+                { kind: "leaf", tabs: ["panel-3"], tabIndex: 0, size: 30 },
             ],
         },
-        { kind: "leaf", tabs: ["panel-3", "panel-4"], tabIndex: 0, size: 50 },
+        { kind: "leaf", tabs: ["panel-4", "panel-5"], tabIndex: 0, size: 50 },
     ],
 };
 
@@ -57,8 +58,9 @@ const App = () => {
         { name: "panel-2" },
         { name: "panel-3" },
         { name: "panel-4" },
+        { name: "panel-5" },
     ]);
-    const nextPanelId = useRef(5);
+    const nextPanelId = useRef(6);
     const [selectedWhere, setSelectedWhere] = useState<PlaceWhere>("after-tab");
     const [selectedOf, setSelectedOf] = useState("@anchor-1");
 
