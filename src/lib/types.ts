@@ -90,3 +90,17 @@ export type Zone = {
  * this panel.
  */
 export type PopOutScope = "tab" | "panel" | "split";
+
+/**
+ * Imperative API of a Layout, given by its `ref`. Each method takes the name of a tab and acts on the panel that
+ * holds it. Browsers only open popups during a click, so `popOut` called outside a click handler may do nothing.
+ */
+export type LayoutHandle = {
+  collapse: (name: string) => void;
+  expand: (name: string) => void;
+  toggleCollapse: (name: string) => void;
+  popOut: (name: string, scope?: PopOutScope) => void;
+  dockBack: (name: string) => void;
+  focus: (name: string) => void;
+  getState: () => { collapsed: string[]; poppedOut: string[]; focused: string | null };
+};

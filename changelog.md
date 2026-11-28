@@ -15,6 +15,12 @@
   last tab is dragged out. A tab dropped on a collapsed panel joins its tabs and the panel stays collapsed.
 - Breaking: the layout uses the drag and drop of the browser instead of react-dnd, since react-dnd only listens to the
   window it was created in. The `wrapDnd` prop is removed, and an app that has its own react-dnd provider keeps it.
+- Right-clicking a tab opens a menu that collapses its panel, or pops out the tab alone, its whole panel or the row or
+  column that holds this panel. In a popup, the menu moves the popup back to the main window.
+- Apps can control the layout with the `collapsed`, `poppedOut` and `focused` props (`popped_out` in Python), and
+  follow it with `onCollapsedChange`, `onPoppedOutChange` and `onFocusedChange`. The `ref` of the Layout has the
+  methods `collapse`, `expand`, `toggleCollapse`, `popOut`, `dockBack`, `focus` and `getState`, which a Pret ref made
+  in the kernel also calls from Python, e.g. `dock.current.collapse("notes")`.
 
 ## v0.2.6
 

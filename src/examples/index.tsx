@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "./index.css";
-import { Layout, Panel } from "../lib";
+import { Layout, LayoutHandle, Panel } from "../lib";
 import logo from "./logo.svg";
 
 const CloseButton = (props: any) => (
@@ -63,6 +63,11 @@ const App = () => {
     const nextPanelId = useRef(6);
     const [selectedWhere, setSelectedWhere] = useState<PlaceWhere>("after-tab");
     const [selectedOf, setSelectedOf] = useState("@anchor-1");
+    // The status line shows what the layout reports through its callbacks, and the toggle button uses its ref
+    const dock = useRef<LayoutHandle>(null);
+    const [collapsed, setCollapsed] = useState<string[]>([]);
+    const [poppedOut, setPoppedOut] = useState<string[]>([]);
+    const [focused, setFocused] = useState<string | null>(null);
 
     const keyOptions = useMemo(() => {
         const seen = new Set<string>();
@@ -127,11 +132,26 @@ const App = () => {
                         ))}
                     </select>
                 </label>
+                <button
+                    type="button"
+                    onClick={() => dock.current!.toggleCollapse("panel-3")}
+                    className="add-view-button"
+                >
+                    Toggle panel-3
+                </button>
+                <span className="dock-state">
+                    collapsed: {collapsed.join(", ") || "none"} | popped out: {poppedOut.join(", ") || "none"} |
+                    focused: {focused || "none"}
+                </span>
             </div>
             <div className="layout-host">
                 <Layout
                     /* optional initial layout config */
                     defaultConfig={DEFAULT_CONFIG as any}
+                    ref={dock}
+                    onCollapsedChange={setCollapsed}
+                    onPoppedOutChange={setPoppedOut}
+                    onFocusedChange={setFocused}
                 >
                     {panels.map((panel) => (
                         <Panel

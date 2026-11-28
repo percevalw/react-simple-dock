@@ -68,8 +68,14 @@ body[data-jp-theme-light] {
 }
 
 .container {
+    position: relative;
     width: 100%;
     height: 100%;
+}
+
+.dock-popup {
+    position: fixed;
+    inset: 0;
 }
 
 .tab-handle-overlay {
@@ -285,4 +291,33 @@ body[data-jp-theme-light] {
     right: auto;
     width: 2px;
     height: auto;
+}
+
+/* RIGHT-CLICK MENU OF A TAB */
+
+.tab-menu {
+    position: absolute;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    min-width: 180px;
+    padding: 4px 0;
+    background: var(--sd-tab-background-color, white);
+    border: 1px solid var(--sd-tab-border-color, #bdbdbd);
+    border-radius: 4px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.tab-menu-item {
+    padding: 5px 12px;
+    border: none;
+    background: none;
+    color: var(--sd-text-color, #000);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.tab-menu-item:hover {
+    background: var(--sd-overlay-color, rgba(69, 159, 232, 0.2));
 }

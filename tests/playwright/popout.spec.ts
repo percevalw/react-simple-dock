@@ -82,3 +82,50 @@ test("drag tabs between the main window and a popup", async ({ page }) => {
     await closed;
     await expect(handle(page, "panel-2")).toBeVisible();
 });
+
+test("pop out a tab, a panel or a column from the right-click menu of a tab", async ({ page }) => {
+    await page.goto("http://localhost:3000");
+    const state = page.locator(".dock-state");
+
+    // The menu of a tab in a tab group offers the three scopes, named after the row that holds the panel
+    await handle(page, "panel-5").click({ button: "right" });
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem")).toHaveText([
+        "Collapse panel",
+        "Open tab in new window",
+        "Open panel in new window",
+        "Open row in new window",
+    ]);
+    await expect(page).toHaveScreenshot("menu.png", { maxDiffPixelRatio: 0.01 });
+    const [tabPopup] = await Promise.all([page.waitForEvent("popup"), menu.getByText("Open tab in new window").click()]);
+    await expect.poll(() => tabsOf(tabPopup)).toEqual(["panel-5"]);
+    await expect(handle(page, "panel-4")).toBeVisible();
+    await expect(state).toContainText("popped out: panel-5");
+
+    // The column scope takes panel-1, panel-2 and panel-3 together
+    await handle(page, "panel-2").click({ button: "right" });
+    const [columnPopup] = await Promise.all([
+        page.waitForEvent("popup"),
+        page.getByRole("menuitem", { name: "Open column in new window" }).click(),
+    ]);
+    await expect.poll(() => tabsOf(columnPopup)).toEqual(["panel-1", "panel-2", "panel-3"]);
+    await expect.poll(() => tabsOf(page)).toEqual(["panel-4"]);
+
+    // In a popup, the menu moves the popup back to the main window
+    await handle(columnPopup, "panel-1").click({ button: "right" });
+    await columnPopup.getByRole("menuitem", { name: "Move back to the main window" }).click();
+    await expect.poll(() => tabsOf(page)).toEqual(["panel-1", "panel-2", "panel-3", "panel-4"]);
+    await expect(state).toContainText("popped out: panel-5");
+});
+
+test("the ref API and the callbacks follow the layout", async ({ page }) => {
+    await page.goto("http://localhost:3000");
+    const state = page.locator(".dock-state");
+    await page.getByRole("button", { name: "Toggle panel-3" }).click();
+    await expect(leaf(page, "panel-3")).toHaveClass(/collapsed/);
+    await expect(state).toContainText("collapsed: panel-3");
+    await leaf(page, "panel-4").locator(".panel-content").click();
+    await expect(state).toContainText("focused: panel-4");
+    await handle(page, "panel-5").click();
+    await expect(state).toContainText("focused: panel-5");
+});

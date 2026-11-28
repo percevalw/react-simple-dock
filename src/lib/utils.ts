@@ -62,20 +62,24 @@ export const isRenderableConfig = (config: LayoutConfig): boolean => {
 };
 
 /**
- * Replaces the leaf that holds the tab `name` with `update(leaf)`, copying only the containers on its path so that
- * the other nodes keep their identity (and their sizes changed in place by resizing)
+ * Replaces each leaf with `update(leaf)`, copying only the containers whose leaves changed, so that the other nodes
+ * keep their identity (and their sizes changed in place by resizing)
  */
-export const updateLeaf = (
-    inside: LayoutConfig,
-    name: string,
-    update: (leaf: LeafLayoutConfig) => LeafLayoutConfig,
-): LayoutConfig => {
+export const mapLeaves = (inside: LayoutConfig, update: (leaf: LeafLayoutConfig) => LeafLayoutConfig): LayoutConfig => {
     if (inside.kind === "leaf") {
-        return inside.tabs.includes(name) ? update(inside) : inside;
+        return update(inside);
     }
-    const children = inside.children.map((child) => updateLeaf(child, name, update));
+    const children = inside.children.map((child) => mapLeaves(child, update));
     return children.some((child, i) => child !== inside.children[i]) ? { ...inside, children } : inside;
 };
+
+// Tabs of the collapsed leaves, reported to the app by `onCollapsedChange`
+export const getCollapsedTabs = (config: LayoutConfig): string[] =>
+    config.kind === "leaf"
+        ? config.collapsed
+            ? getRenderableTabs(config.tabs)
+            : []
+        : config.children.flatMap(getCollapsedTabs);
 
 /**
  * A leaf is collapsed when the user folded it, and a container when all of its rendered panels are collapsed, in
@@ -112,7 +116,7 @@ const cloneLayout = (inside: LayoutConfig): LayoutConfig => {
     };
 };
 
-const findLeafPathByTab = (inside: LayoutConfig, name: string, path: number[] = []): number[] | null => {
+export const findLeafPathByTab = (inside: LayoutConfig, name: string, path: number[] = []): number[] | null => {
     if (inside.kind === "leaf") {
         return inside.tabs.includes(name) ? path : null;
     }
@@ -125,7 +129,7 @@ const findLeafPathByTab = (inside: LayoutConfig, name: string, path: number[] = 
     return null;
 };
 
-const getNodeAtPath = (inside: LayoutConfig, path: number[]): LayoutConfig => {
+export const getNodeAtPath = (inside: LayoutConfig, path: number[]): LayoutConfig => {
     let current = inside;
     path.forEach((index) => {
         if (current.kind !== "leaf") {

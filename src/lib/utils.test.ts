@@ -1,4 +1,4 @@
-import { attachNode, detachNode, filterPanels, insertPanel, isCollapsedConfig, updateLeaf } from "./utils";
+import { attachNode, detachNode, filterPanels, insertPanel, isCollapsedConfig, mapLeaves } from "./utils";
 import { LayoutConfig } from "./types";
 
 describe("filterPanels", () => {
@@ -93,7 +93,7 @@ describe("isCollapsedConfig", () => {
         };
         expect(isCollapsedConfig(config)).toBe(false);
 
-        const collapsed = updateLeaf(config, "Panel 2", (leaf) => ({ ...leaf, collapsed: true }));
+        const collapsed = mapLeaves(config, (leaf) => (leaf.tabs.includes("Panel 2") ? { ...leaf, collapsed: true } : leaf));
         expect(isCollapsedConfig(collapsed)).toBe(true);
         // The untouched leaves keep their identity
         expect((collapsed as any).children[0]).toBe((config as any).children[0]);

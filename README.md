@@ -26,9 +26,9 @@ pip install pret-simple-dock
 ## Usage
 
 ```tsx
-import React from "react";
+import React, { useRef, useState } from "react";
 import ReactDOM from "react-dom";
-import { Layout, Panel } from "react-simple-dock";
+import { Layout, LayoutHandle, Panel } from "react-simple-dock";
 
 const DEFAULT_CONFIG = {
     kind: "row",
@@ -39,31 +39,40 @@ const DEFAULT_CONFIG = {
             size: 50,
             children: [
                 { kind: "leaf", tabs: ["Panel 1"], tabIndex: 0, size: 50 },
-                { kind: "leaf", tabs: ["Panel 2"], tabIndex: 0, size: 50, collapsed: true },
+                { kind: "leaf", tabs: ["Panel 2"], tabIndex: 0, size: 50 },
             ],
         },
         { kind: "leaf", tabs: ["Panel 3"], tabIndex: 0, size: 50 },
     ],
 };
 
-const App = () => (
-    <div style={{ background: "#bdbdbd", width: "100vw", height: "100vh" }}>
-        <Layout
-            /* optional initial layout config */
-            defaultConfig={DEFAULT_CONFIG}
-        >
-            <Panel key="Panel 1">
-                <p>Content 1</p>
-            </Panel>
-            <Panel key="Panel 2" header={<i>Italic title</i>}>
-                <p>Content 2</p>
-            </Panel>
-            <Panel key="Panel 3">
-                <p>Content 3</p>
-            </Panel>
-        </Layout>
-    </div>
-);
+const App = () => {
+    const dock = useRef<LayoutHandle>(null);
+    const [collapsed, setCollapsed] = useState(["Panel 2"]);
+    return (
+        <div style={{ background: "#bdbdbd", width: "100vw", height: "100vh" }}>
+            <button onClick={() => dock.current!.popOut("Panel 3")}>Open Panel 3 in a new window</button>
+            <Layout
+                ref={dock}
+                /* optional initial layout config */
+                defaultConfig={DEFAULT_CONFIG}
+                /* optional, also poppedOut and focused */
+                collapsed={collapsed}
+                onCollapsedChange={setCollapsed}
+            >
+                <Panel key="Panel 1">
+                    <p>Content 1</p>
+                </Panel>
+                <Panel key="Panel 2" header={<i>Italic title</i>}>
+                    <p>Content 2</p>
+                </Panel>
+                <Panel key="Panel 3">
+                    <p>Content 3</p>
+                </Panel>
+            </Layout>
+        </div>
+    );
+};
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<App />);
 ```
