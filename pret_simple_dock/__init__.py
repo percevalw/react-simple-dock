@@ -18,25 +18,22 @@ else:
 
 props_mapping = {
  "default_config": "defaultConfig",
- "wrap_dnd": "wrapDnd",
  "collapse_tabs_on_mobile": "collapseTabsOnMobile",
 }
 
 @stub_component(js.SimpleDock.Layout, props_mapping)
-def Layout(*children, default_config: Any, key: Union[str, int], wrap_dnd: bool, collapse_tabs_on_mobile: Union[bool, List[str]] = True):
+def Layout(*children, default_config: Any, key: Union[str, int], collapse_tabs_on_mobile: Union[bool, List[str]] = True):
     """
     Main layout component that organizes panels and handles drag and drop.
     
     The Layout component takes child panel components, constructs an initial layout configuration,
-    and renders the panel structure using NestedPanel. It also wraps the layout in a DndProvider
-    if drag and drop support is enabled.
+    and renders the panel structure using NestedPanel. Panels can be popped out into popup windows,
+    and their tabs dragged between all the windows of the layout.
     
     Parameters
     ----------
     default_config: Any
         The default layout configuration to use.
-    wrap_dnd: bool
-        A boolean flag to enable or disable drag and drop support (default: true).
     collapse_tabs_on_mobile: Union[bool, List[str]]
         A boolean flag to auto collapse tabs on mobile devices (default: true)
         and override the default layout configuration.

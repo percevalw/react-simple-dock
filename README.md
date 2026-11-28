@@ -4,8 +4,8 @@
 [![npm - react-simple-dock](https://img.shields.io/npm/v/react-simple-dock?style=flat-square&color=blue)](https://www.npmjs.com/package/react-simple-dock)
 [![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/percevalw/react-simple-dock/test.yml?style=flat-square)](https://github.com/percevalw/react-simple-dock/actions/workflows/test.yml)
 
-A set of React components to create a dockable interface, allowing to arrange and resize tabs, and collapse panels in
-place.
+A set of React components to create a dockable interface, allowing to arrange and resize tabs, collapse panels in
+place and move them to new windows.
 
 ## Installation of the javascript package
 
@@ -29,8 +29,6 @@ pip install pret-simple-dock
 import React from "react";
 import ReactDOM from "react-dom";
 import { Layout, Panel } from "react-simple-dock";
-import { DndProvider } from "react-dnd";
-import { HTML5Backend } from "react-dnd-html5-backend";
 
 const DEFAULT_CONFIG = {
     kind: "row",

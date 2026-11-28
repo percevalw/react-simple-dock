@@ -6,6 +6,15 @@
   collapsed, the column or row itself becomes a strip, so that its siblings get the space. In a top | collapsed |
   bottom column, dragging a border next to the strip resizes the top and bottom panels and the strip keeps its height.
 - Leaf configs accept `collapsed: true` to start collapsed, e.g. `{"tabs": ["notes"], "collapsed": True}` in Python.
+- Pop a panel out into a separate browser window with the icon at the end of its header, e.g. to move it to a second
+  screen. The window shows `about:blank` in its address bar, so that it cannot be mistaken for a second copy of the
+  app. Its panels look the same as in the main window, since the popup gets its styles and theme as well as the
+  classes of the elements around the layout (e.g. the output area of a notebook). Its own header icon, or closing the
+  window, puts the panel back where it was.
+- Tabs can be dragged between the main window and the popups, and from one popup to another. A popup closes when its
+  last tab is dragged out. A tab dropped on a collapsed panel joins its tabs and the panel stays collapsed.
+- Breaking: the layout uses the drag and drop of the browser instead of react-dnd, since react-dnd only listens to the
+  window it was created in. The `wrapDnd` prop is removed, and an app that has its own react-dnd provider keeps it.
 
 ## v0.2.6
 

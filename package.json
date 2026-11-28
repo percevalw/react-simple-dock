@@ -17,10 +17,7 @@
     "build:pret:dev": "npm run clean && jupyter labextension build --development True . && node scripts/editPackageJson.js",
     "clean": "rm -rf pret_simple_dock/js-extension lib"
   },
-  "dependencies": {
-    "react-dnd": ">=16.0.1",
-    "react-dnd-html5-backend": ">=16.0.1"
-  },
+  "dependencies": {},
   "peerDependencies": {
     "react": ">=17.0.0",
     "react-dom": ">=17.0.0"

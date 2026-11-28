@@ -1,19 +1,21 @@
 import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { DndProvider, useDrag, useDrop, useDragDropManager } from "react-dnd";
+import ReactDOM from "react-dom";
 import "./index.css";
 import {
-    DnDItem,
     LayoutConfig,
     LeafLayoutConfig,
     PanelProps,
     PanelPlacement,
+    PopOutScope,
     Zone,
     DefaultLeafConfig,
     DefaultContainerConfig,
     DefaultLayoutConfig,
 } from "./types";
 import {
+    attachNode,
     countExpandedLeaves,
+    detachNode,
     filterPanels,
     getLayoutTabs,
     getRenderableTabs,
@@ -24,28 +26,86 @@ import {
     movePanel,
     updateLeaf,
 } from "./utils";
-import { HTML5Backend } from "react-dnd-html5-backend";
 
 type Axis = "row" | "column";
 
 type Leaves = { [key: string]: { element: React.ReactNode; header?: React.ReactNode } };
 
 /**
- * Values shared by the panels of a layout: the panel contents, the DOM element of each rendered config (read by
- * resizing and by the drop zones) and the actions triggered from the tab headers
+ * Tab being dragged. Since the popup windows are rendered by the script of the main window, this state is shared by
+ * all the windows of a layout, which lets a tab dragged from one window drop in another one.
  */
-const DockContext = React.createContext<{
+type DragState = {
+    name: string;
+    handle: HTMLDivElement;
+    // Size of the tab along its tab bar, ie its height when it comes from a vertical strip
+    length: number;
+    // Drop zones of each window, computed when the drag first enters it
+    zones: Map<Document, Zone[]>;
+    // Zone under the pointer, used by the drop, and the tab placeholder and overlay that show it
+    zone: Zone | null;
+    placeholder: HTMLDivElement | null;
+    overlay: HTMLDivElement | null;
+};
+
+/**
+ * A popup window: the config of its panels, and where they go back in the main window when it closes
+ */
+type Popup = { id: string; config: LayoutConfig; place: PanelPlacement | null };
+
+/**
+ * Values the Layout shares with all its windows: the panel contents, the DOM element of each rendered config (read by
+ * resizing and by the drop zones), the dragged tab and the actions triggered from the tab headers
+ */
+type LayoutShared = {
     leaves: Leaves;
     panelElements: Map<LayoutConfig, HTMLDivElement>;
-    root: LayoutConfig;
+    drag: React.MutableRefObject<DragState | null>;
     select: (name: string) => void;
     toggleCollapse: (name: string) => void;
-}>(null as any);
+    popOut: (name: string, scope: PopOutScope) => void;
+    dockBack: (popupId: string) => void;
+    onDrop: (zone: Zone, name: string) => void;
+};
+
+/**
+ * Values read by the panels of a window: the shared values of the Layout, the root config of the window and the id of
+ * its popup (undefined in the main window)
+ */
+const DockContext = React.createContext<LayoutShared & { root: LayoutConfig; popupId?: string }>(null as any);
+
+const emptyLeaf = (): LeafLayoutConfig => ({ kind: "leaf", tabs: [], tabIndex: 0, size: 100 });
+
+// Text given to insertRule for each style sheet, copied into the popups. Chrome reads back a rule whose shorthand
+// uses var() and is then partly overridden as empty longhands, e.g. the Joy button rule `border: var(--w) solid;
+// border-color: ...` becomes `border-top-style: ; ...` in its cssText, so copying the cssText loses its border. Since
+// CSS-in-JS libraries like emotion (used by Joy) add their rules with insertRule, we keep the text they give.
+const insertedRules = new WeakMap<CSSStyleSheet, string[]>();
+if (typeof CSSStyleSheet !== "undefined") {
+    const { insertRule, deleteRule } = CSSStyleSheet.prototype;
+    CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+        // The rules added before this script loaded can only be read back from their cssText
+        const texts = insertedRules.get(this) || Array.from(this.cssRules, (existing) => existing.cssText);
+        const inserted = insertRule.call(this, rule, index);
+        texts.splice(inserted, 0, rule);
+        insertedRules.set(this, texts);
+        return inserted;
+    };
+    CSSStyleSheet.prototype.deleteRule = function (this: CSSStyleSheet, index: number) {
+        deleteRule.call(this, index);
+        insertedRules.get(this)?.splice(index, 1);
+    };
+}
+
+// Type of the drag data, so that other drop targets of the page ignore our tabs
+const DRAG_TYPE = "application/x-react-simple-dock-tab";
 
 // Stroke paths (24x24 view box) of the subtle icons that end each panel header
 const ICON_PATHS = {
     collapse: "M5 12h14",
     expand: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
+    popOut: "M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+    dockBack: "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3",
 };
 
 const HeaderAction = ({
@@ -167,6 +227,22 @@ const getRenderableTabCount = (config: LayoutConfig): number => {
     return config.children.reduce((count, child) => count + getRenderableTabCount(child), 0);
 };
 
+// Puts back the dragged tab and hides what showed the drop, after a drop or a drag cancelled with Escape
+const endDrag = (drag: React.MutableRefObject<DragState | null>) => {
+    const state = drag.current;
+    if (!state) return;
+    drag.current = null;
+    state.handle.style.display = "";
+    const before = state.handle.previousSibling as HTMLDivElement | null;
+    if (before) before.style.blockSize = "";
+    if (state.placeholder) state.placeholder.style.inlineSize = "0px";
+    if (state.overlay) state.overlay.style.display = "none";
+};
+
+/**
+ * Tab of a header, which selects its panel on click and can be dragged with the native drag and drop of the browser
+ * to any window of the layout
+ */
 const TabHandle = ({
     name,
     visible,
@@ -178,31 +254,39 @@ const TabHandle = ({
     onClick: (name: string) => void;
     children: React.ReactNode;
 }) => {
-    const getItem: () => {
-        name: string;
-        handleElement: HTMLDivElement | null;
-        width: number;
-    } = () => ({
-        name,
-        handleElement: targetRef.current,
-        width: targetRef.current!.offsetWidth,
-    });
-    const targetRef = useRef<HTMLDivElement | null>(null);
-    const [{}, dragRef] = useDrag(
-        () => ({
-            type: "TabHeader",
-            collect: () => ({}),
-            item: getItem,
-        }),
-        [name],
-    );
+    const { drag } = useContext(DockContext);
+    const handleDragStart = (e: React.DragEvent<HTMLDivElement>) => {
+        const handle = e.currentTarget;
+        const before = handle.previousSibling as HTMLDivElement;
+        const after = handle.nextSibling as HTMLDivElement;
+        const vertical = getComputedStyle(handle).writingMode.startsWith("vertical");
+        e.dataTransfer.setData(DRAG_TYPE, name);
+        e.dataTransfer.effectAllowed = "move";
+        const state: DragState = {
+            name,
+            handle,
+            length: vertical ? handle.offsetHeight : handle.offsetWidth,
+            zones: new Map(),
+            zone: null,
+            placeholder: after,
+            overlay: null,
+        };
+        drag.current = state;
+        // The browser takes the drag image after this event, so we hide the tab on the next tick, while its
+        // placeholders keep the header height and the room of the tab until the pointer moves to a zone
+        setTimeout(() => {
+            if (drag.current !== state) return;
+            before.style.blockSize = `${vertical ? handle.offsetWidth : handle.offsetHeight}px`;
+            if (state.placeholder === after) after.style.inlineSize = `${state.length}px`;
+            handle.style.display = "none";
+        }, 0);
+    };
     return (
         <div
             className={`tab-handle tab-handle__${visible ? "visible" : "hidden"}`}
-            ref={(element) => {
-                dragRef(element);
-                targetRef.current = element;
-            }}
+            draggable
+            onDragStart={handleDragStart}
+            onDragEnd={() => endDrag(drag)}
             onClick={() => onClick(name)}
         >
             {children}
@@ -211,11 +295,11 @@ const TabHandle = ({
 };
 
 /**
- * Tab bar of a leaf, followed by the icons of the panel actions. When the leaf is collapsed, this bar is the whole
+ * Tab bar of a leaf, followed by the icons of the panel actions (collapse, and pop out or dock back). When the leaf is collapsed, this bar is the whole
  * panel (a vertical strip in a row) and clicking a tab expands the panel on that tab.
  */
 const TabHeader = ({ config, collapsible }: { config: LeafLayoutConfig; collapsible: boolean }) => {
-    const { leaves, select, toggleCollapse } = useContext(DockContext);
+    const { leaves, select, toggleCollapse, popOut, dockBack, popupId } = useContext(DockContext);
     const renderableTabs = getRenderableTabs(config.tabs);
     const selectedTab = config.tabs[config.tabIndex];
     return (
@@ -227,7 +311,7 @@ const TabHeader = ({ config, collapsible }: { config: LeafLayoutConfig; collapsi
                             <div
                                 key={`${tab}-placeholder`}
                                 className="tab-placeholder"
-                                style={{ width: "0px" }}
+                                style={{ inlineSize: "0px" }}
                                 data-panel-name={tab}
                             />,
                             <TabHandle key={tab} name={tab} visible={selectedTab === tab} onClick={select}>
@@ -243,6 +327,19 @@ const TabHeader = ({ config, collapsible }: { config: LeafLayoutConfig; collapsi
                             icon={config.collapsed ? "expand" : "collapse"}
                             title={config.collapsed ? "Expand panel" : "Collapse panel"}
                             onClick={() => toggleCollapse(renderableTabs[0])}
+                        />
+                    )}
+                    {popupId === undefined ? (
+                        <HeaderAction
+                            icon="popOut"
+                            title="Open in a new window"
+                            onClick={() => popOut(renderableTabs[0], "panel")}
+                        />
+                    ) : (
+                        <HeaderAction
+                            icon="dockBack"
+                            title="Move back to the main window"
+                            onClick={() => dockBack(popupId)}
                         />
                     )}
                 </div>
@@ -384,246 +481,330 @@ const NestedPanel = React.memo(({ config, axis }: { config: LayoutConfig; axis?:
     );
 });
 
-const Overlay = ({
-    panelElements,
-    onDrop,
-    rootConfig,
+/**
+ * Drop zones of the panels of one window for the dragged tab `name`, as rectangles in the coordinates of this window:
+ * the four halves and the tab bar of each expanded leaf, and the outer sides of the rows, columns and of the root
+ */
+const getZones = (
+    panelElements: Map<LayoutConfig, HTMLDivElement>,
+    doc: Document,
+    root: LayoutConfig,
+    name: string,
+): Zone[] => {
+    const zones: Zone[] = [];
+    for (const [config, element] of panelElements.entries()) {
+        if (element.ownerDocument !== doc) {
+            continue;
+        }
+        const { left, top, width, height } = element.getBoundingClientRect();
+        const pushZone = (index: Zone["index"], left: number, top: number, width: number, height: number) => {
+            zones.push({ rect: { left, top, width, height }, config, index, element });
+        };
+        if (config.kind === "leaf") {
+            // A collapsed strip only takes tabs in its tab list, which is the whole strip
+            if (config.collapsed) {
+                pushZone("TAB", left, top, width, height);
+                continue;
+            }
+            const renderableTabs = getRenderableTabs(config.tabs);
+            if (!(renderableTabs.length === 1 && renderableTabs[0] === name)) {
+                pushZone("TOP", left, top, width, height / 2);
+                pushZone("BOTTOM", left, top + height / 2, width, height / 2);
+                pushZone("LEFT", left, top, width / 2, height);
+                pushZone("RIGHT", left + width / 2, top, width / 2, height);
+            }
+            // Only allow center zone if it's for the panel to stay at the same spot.
+            // Indeed, it was confusing since it appears like it's going to create
+            // a new panel, when in reality it just creates a new tab in the target panel.
+            else {
+                pushZone("CENTER", left, top, width, height);
+            }
+            pushZone("TAB", left, top, width, (element.children[0] as HTMLElement).offsetHeight);
+        } else {
+            const renderableChildren = config.children.filter((child) => isRenderableConfig(child));
+            if (!renderableChildren.length) {
+                continue;
+            }
+            const firstChild = renderableChildren[0];
+            const lastChild = renderableChildren[renderableChildren.length - 1];
+            const firstTab = getFirstRenderableTab(firstChild);
+            const lastTab = getLastRenderableTab(lastChild);
+            const firstTabCount = getRenderableTabCount(firstChild);
+            const lastTabCount = getRenderableTabCount(lastChild);
+            if (config.kind === "row" || config === root) {
+                const zoneWidth = width / (config.kind === "row" ? renderableChildren.length + 1 : 2);
+                // check that the dragged item is not the last item in the row and a single tab
+                if (config === root || lastTabCount > 1 || lastTab !== name) {
+                    pushZone("RIGHT", left + width - zoneWidth, top, zoneWidth, height);
+                }
+                if (config === root || firstTabCount > 1 || firstTab !== name) {
+                    pushZone("LEFT", left, top, zoneWidth, height);
+                }
+            }
+            if (config.kind === "column" || config === root) {
+                const zoneHeight = height / (config.kind === "column" ? renderableChildren.length + 1 : 2);
+                if (config === root || lastTabCount > 1 || lastTab !== name) {
+                    pushZone("BOTTOM", left, top + height - zoneHeight, width, zoneHeight);
+                }
+                if (config === root || firstTabCount > 1 || firstTab !== name) {
+                    pushZone("TOP", left, top, width, zoneHeight);
+                }
+            }
+        }
+    }
+    return zones;
+};
+
+/**
+ * Content of one window of the layout (the main one or a popup): its panels, and the overlay that shows where a
+ * dragged tab would land. The drag events of the window go through its container, whichever window the drag comes
+ * from.
+ */
+const DockWindow = ({
+    shared,
+    root,
+    popupId,
+    containerRef: outerRef,
 }: {
-    panelElements: React.RefObject<Map<LayoutConfig, HTMLDivElement>>;
-    onDrop: (zone: Zone, name: string) => void;
-    rootConfig?: LayoutConfig;
+    shared: LayoutShared;
+    root: LayoutConfig;
+    popupId?: string;
+    containerRef?: React.MutableRefObject<HTMLDivElement | null>;
 }) => {
-    const [, set] = useState();
-    const closestRef = useRef<Zone>(null);
-    const lastItem = useRef<DnDItem | null>(null);
-
-    let lastPlaceholder = useRef<HTMLDivElement | null>(null);
-    const clearDnDState = () => {
-        setTimeout(() => {
-            if (lastItem.current) {
-                lastItem.current.handleElement.style.display = "block";
-                lastItem.current = null;
-            }
-        }, 0);
-        if (lastPlaceholder.current) {
-            lastPlaceholder.current.style.width = "0px";
-            lastPlaceholder.current.style.transition = "0s linear";
-            setTimeout(() => {
-                lastPlaceholder.current!.style.transition = "0.1s linear";
-            }, 0);
-        }
-    };
-    const dropRef = useDrop(
-        () => ({
-            accept: "TabHeader",
-            drop: (item: DnDItem) => {
-                clearDnDState();
-                onDrop(closestRef.current!, item.name);
-            },
-        }),
-        [onDrop],
-    )[1];
-    const dragDropManager = useDragDropManager();
-    const monitor = dragDropManager.getMonitor();
-
-    const subscribeOffsetChangeRef = useRef<any>(null);
-    const subscribeStateChangeRef = useRef<any>(null);
-    useEffect(() => {
-        // print with uuid of rootConfig
-        if (subscribeStateChangeRef.current) {
-            subscribeStateChangeRef.current();
-            subscribeStateChangeRef.current = null;
-        }
-        subscribeStateChangeRef.current = monitor.subscribeToStateChange(() => {
-            const draggedItem = monitor.getItem();
-            if (!monitor.isDragging() && lastItem.current?.handleElement.previousSibling) {
-                (lastItem.current.handleElement.previousSibling as any).style.height = "0px";
-                clearDnDState();
-            }
-            if (monitor.getItemType() === "TabHeader" && monitor.isDragging() && !subscribeOffsetChangeRef.current) {
-                const name = draggedItem.name;
-                const placeholder = draggedItem.handleElement.previousSibling;
-                if (placeholder) {
-                    placeholder.style.height = draggedItem.handleElement.offsetHeight + "px";
-                }
-                const overlay = overlayRef.current!;
-                let zones: Zone[] = [];
-                for (const [config, element] of panelElements.current.entries()) {
-                    const rect = element.getBoundingClientRect();
-                    const { left, top, width, height } = rect;
-                    const pushZone = (
-                        index: "LEFT" | "RIGHT" | "TOP" | "BOTTOM" | "CENTER" | "TAB",
-                        left: number,
-                        top: number,
-                        width: number,
-                        height: number,
-                    ) => {
-                        const rect = { left, top, width, height };
-                        zones.push({ rect, config, index, element });
-                    };
-                    if (config.kind === "leaf") {
-                        // A collapsed strip is too thin to show where a tab would land
-                        if (config.collapsed) {
-                            continue;
-                        }
-                        const renderableTabs = getRenderableTabs(config.tabs);
-                        if (!(renderableTabs.length === 1 && renderableTabs[0] === name)) {
-                            pushZone("TOP", left, top, width, height / 2);
-                            pushZone("BOTTOM", left, top + height / 2, width, height / 2);
-                            pushZone("LEFT", left, top, width / 2, height);
-                            pushZone("RIGHT", left + width / 2, top, width / 2, height);
-                        }
-                        // Only allow center zone if it's for the panel to stay at the same spot.
-                        // Indeed, it was confusing since it appears like it's going to create
-                        // a new panel, when in reality it just creates a new tab in the target panel.
-                        else {
-                            pushZone("CENTER", left, top, width, height);
-                        }
-                        pushZone("TAB", left, top, width, (element.children[0] as HTMLElement).offsetHeight);
-                    } else {
-                        const renderableChildren = config.children.filter((child) => isRenderableConfig(child));
-                        if (!renderableChildren.length) {
-                            continue;
-                        }
-                        const firstChild = renderableChildren[0];
-                        const lastChild = renderableChildren[renderableChildren.length - 1];
-                        const firstTab = getFirstRenderableTab(firstChild);
-                        const lastTab = getLastRenderableTab(lastChild);
-                        const firstTabCount = getRenderableTabCount(firstChild);
-                        const lastTabCount = getRenderableTabCount(lastChild);
-                        if (config.kind === "row" || config === rootConfig) {
-                            const zoneWidth = width / (config.kind === "row" ? renderableChildren.length + 1 : 2);
-                            // check that the dragged item is not the last item in the row and a single tab
-                            if (config === rootConfig || lastTabCount > 1 || lastTab !== name) {
-                                pushZone("RIGHT", left + width - zoneWidth, top, zoneWidth, height);
-                            }
-                            if (config === rootConfig || firstTabCount > 1 || firstTab !== name) {
-                                pushZone("LEFT", left, top, zoneWidth, height);
-                            }
-                        }
-                        if (config.kind === "column" || config === rootConfig) {
-                            const zoneHeight = height / (config.kind === "column" ? renderableChildren.length + 1 : 2);
-                            if (config === rootConfig || lastTabCount > 1 || lastTab !== name) {
-                                pushZone("BOTTOM", left, top + height - zoneHeight, width, zoneHeight);
-                            }
-                            if (config === rootConfig || firstTabCount > 1 || firstTab !== name) {
-                                pushZone("TOP", left, top, width, zoneHeight);
-                            }
-                        }
-                    }
-                }
-                if (!zones.length) return;
-                overlay.style.display = "block";
-                overlay.style.transition = "0s linear";
-
-                lastItem.current = draggedItem;
-                draggedItem.handleElement!.nextSibling.style.transition = "0.0s linear";
-                draggedItem.handleElement!.nextSibling.style.width =
-                    draggedItem.handleElement!.getBoundingClientRect().offsetWidth + "px";
-                lastPlaceholder.current = draggedItem.handleElement!.nextSibling;
-
-                subscribeOffsetChangeRef.current = monitor.subscribeToOffsetChange(() => {
-                    let candidateZones = zones;
-                    const offset = monitor.getClientOffset()!;
-                    const draggedItem = monitor.getItem() as {
-                        name: string;
-                        handleElement: any;
-                        width: number;
-                    };
-                    if (!offset || !draggedItem) return;
-
-                    const overlay = overlayRef.current!;
-                    if (overlay.style.transition !== "0.1s linear") {
-                        setTimeout(() => {
-                            overlay.style.transition = "0.1s linear";
-                        }, 0);
-                    }
-
-                    draggedItem.handleElement!.style.display = "none";
-                    if (draggedItem.handleElement!.nextSibling!.style.transition !== "0.1s linear") {
-                        setTimeout(() => {
-                            draggedItem.handleElement!.nextSibling!.style.transition = "0.1s linear";
-                        }, 0);
-                    }
-
-                    const { left: offsetX, top: offsetY } = overlay.parentElement!.getBoundingClientRect();
-                    const closest = candidateZones
-                        .map((zone, i) => {
-                            if (zone.index === "TAB") {
-                                if (
-                                    offset.x > zone!.rect.left &&
-                                    offset.x < zone!.rect.left + zone!.rect.width &&
-                                    offset.y > zone!.rect.top - zone!.rect.height &&
-                                    offset.y < zone!.rect.top + zone!.rect.height * 2
-                                ) {
-                                    return {
-                                        ...zone,
-                                        distance: -100000 + Math.abs(zone!.rect.top - offset.y),
-                                    };
-                                } else {
-                                    return { ...zone, distance: 100000 };
-                                }
-                            }
-
-                            const center = {
-                                x: zone.rect.left + zone.rect.width / 2,
-                                y: zone.rect.top + zone.rect.height / 2,
-                            };
-                            // const area = (zone.rect.width * zone.rect.height) / (containerRef.current!.offsetWidth * containerRef.current!.offsetHeight);
-                            const distance = Math.sqrt(
-                                Math.pow(center.x - offset.x, 2) + Math.pow(center.y - offset.y, 2),
-                            ); // / Math.sqrt(area);
-                            return { ...zone, distance };
-                        })
-                        .sort((a, b) => a.distance - b.distance)[0];
-                    closestRef.current = closest;
-                    dropRef(closest.element);
-                    overlay.style.left = `${closest.rect.left - offsetX}px`;
-                    overlay.style.top = `${closest.rect.top - offsetY}px`;
-                    overlay.style.width = `${closest.rect.width}px`;
-                    overlay.style.height = `${closest.rect.height}px`;
-
-                    if (closest.index === "TAB") {
-                        // Lookup tab-placeholder nodes in the closest.element dom node
-                        const tabPlaceholders: HTMLDivElement[] = Array.from(
-                            closest.element.querySelectorAll(".tab-placeholder"),
-                        );
-                        const closestPlaceholder = tabPlaceholders
-                            .filter((element) => element.getAttribute("data-panel-name") !== draggedItem.name)
-                            .map((element, i) => {
-                                const rect = element.getBoundingClientRect();
-                                return {
-                                    before: element.getAttribute("data-panel-name"),
-                                    element: element,
-                                    distance: Math.abs(rect.left + rect.width / 2 - offset.x),
-                                };
-                            })
-                            .sort((a, b) => a.distance - b.distance)[0];
-                        if (lastPlaceholder.current && lastPlaceholder.current !== closestPlaceholder.element) {
-                            lastPlaceholder.current.style.width = "0px";
-                        }
-                        closestPlaceholder.element.style.width = draggedItem.width + "px";
-
-                        lastPlaceholder.current = closestPlaceholder.element;
-                        closest.before = closestPlaceholder.before!;
-                    } else if (lastPlaceholder.current) {
-                        lastPlaceholder.current.style.width = "0px";
-                    }
-                });
-            } else if (subscribeOffsetChangeRef.current && !monitor.isDragging()) {
-                subscribeOffsetChangeRef.current();
-                subscribeOffsetChangeRef.current = null;
-                overlayRef.current!.style.display = "none";
-                overlayRef.current!.style.left = "0";
-                overlayRef.current!.style.top = "0";
-                overlayRef.current!.style.width = "0";
-                overlayRef.current!.style.height = "0";
-            }
-        });
-    }, [monitor, onDrop, rootConfig]);
-
+    const { drag, panelElements, onDrop } = shared;
+    // The Layout reads the container of the main window, whose ancestors popups rebuild
+    const ownRef = useRef<HTMLDivElement | null>(null);
+    const containerRef = outerRef || ownRef;
     const overlayRef = useRef<HTMLDivElement>(null);
-    return <div className="tab-handle-overlay" ref={overlayRef} />;
+
+    const handleDragOver = (e: React.DragEvent) => {
+        const state = drag.current;
+        // We leave the other drags alone, e.g. a file dragged from the desktop
+        if (!state) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const container = containerRef.current!;
+        const doc = container.ownerDocument;
+        if (!state.zones.has(doc)) {
+            // An empty window (e.g. the main one once all its panels are popped out) takes the tab as a whole
+            const { left, top, width, height } = container.getBoundingClientRect();
+            state.zones.set(
+                doc,
+                isRenderableConfig(root)
+                    ? getZones(panelElements, doc, root, state.name)
+                    : [{ rect: { left, top, width, height }, config: root, index: "CENTER", element: container }],
+            );
+        }
+        const zones = state.zones.get(doc)!;
+        if (!zones.length) return;
+
+        // A tab bar wins when the pointer is on it or close to it, otherwise the zone with the closest center wins. The
+        // tab bar of a vertical strip runs from top to bottom, so we measure the closeness on x there.
+        const { clientX: x, clientY: y } = e;
+        const isVertical = (zone: Zone) => zone.element.classList.contains("collapsed-row");
+        const zone = zones
+            .map((zone) => {
+                const { left, top, width, height } = zone.rect;
+                if (zone.index === "TAB" && isVertical(zone)) {
+                    const near = y > top && y < top + height && x > left - width && x < left + width * 2;
+                    return { ...zone, distance: near ? -100000 + Math.abs(left + width / 2 - x) : 100000 };
+                }
+                if (zone.index === "TAB") {
+                    const near = x > left && x < left + width && y > top - height && y < top + height * 2;
+                    return { ...zone, distance: near ? -100000 + Math.abs(top - y) : 100000 };
+                }
+                return { ...zone, distance: Math.hypot(left + width / 2 - x, top + height / 2 - y) };
+            })
+            .sort((a, b) => a.distance - b.distance)[0];
+        state.zone = zone;
+
+        const overlay = overlayRef.current!;
+        const origin = container.getBoundingClientRect();
+        // The overlay jumps to its first zone, then slides between zones
+        overlay.style.transitionDuration = overlay.style.display === "block" ? "0.1s" : "0s";
+        Object.assign(overlay.style, {
+            display: "block",
+            left: `${zone.rect.left - origin.left}px`,
+            top: `${zone.rect.top - origin.top}px`,
+            width: `${zone.rect.width}px`,
+            height: `${zone.rect.height}px`,
+        });
+        state.overlay = overlay;
+
+        // In a tab bar, the placeholder closest to the pointer opens to show where the tab would land
+        let placeholder: HTMLDivElement | null = null;
+        if (zone.index === "TAB") {
+            placeholder = Array.from(zone.element.querySelectorAll<HTMLDivElement>(".tab-placeholder"))
+                .filter((element) => element.getAttribute("data-panel-name") !== state.name)
+                .map((element) => {
+                    const rect = element.getBoundingClientRect();
+                    const distance = isVertical(zone)
+                        ? Math.abs(rect.top + rect.height / 2 - y)
+                        : Math.abs(rect.left + rect.width / 2 - x);
+                    return { element, distance };
+                })
+                .sort((a, b) => a.distance - b.distance)[0].element;
+            zone.before = placeholder.getAttribute("data-panel-name") || undefined;
+            placeholder.style.inlineSize = `${state.length}px`;
+        }
+        if (state.placeholder && state.placeholder !== placeholder) {
+            state.placeholder.style.inlineSize = "0px";
+        }
+        state.placeholder = placeholder;
+    };
+
+    // When the drag leaves the window, we hide its overlay, and the next window shows its own
+    const handleDragLeave = (e: React.DragEvent) => {
+        const state = drag.current;
+        if (!state || containerRef.current!.contains(e.relatedTarget as Node | null)) return;
+        overlayRef.current!.style.display = "none";
+        if (state.placeholder) state.placeholder.style.inlineSize = "0px";
+        state.placeholder = null;
+        state.zone = null;
+    };
+
+    const handleDrop = (e: React.DragEvent) => {
+        const state = drag.current;
+        if (!state) return;
+        e.preventDefault();
+        const zone = state.zone;
+        endDrag(drag);
+        if (zone) onDrop(zone, state.name);
+    };
+
+    return (
+        <DockContext.Provider value={{ ...shared, root, popupId }}>
+            <div
+                className="container"
+                ref={containerRef}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+            >
+                {isRenderableConfig(root) ? (
+                    <NestedPanel config={root} />
+                ) : (
+                    <div style={{ width: "100%", height: "100%" }} />
+                )}
+                <div className="tab-handle-overlay" ref={overlayRef} />
+            </div>
+        </DockContext.Provider>
+    );
+};
+
+/**
+ * Renders `children` in a popup window opened by the Layout, through a portal so that the panels keep the React
+ * context of the app (e.g. its stores and themes). The popup gets a copy of the style sheets and of the theme
+ * attributes of the main window, and of the ancestors of the main layout, and `onClose` runs when the user closes
+ * the popup.
+ */
+const PopupWindow = ({
+    win,
+    anchor,
+    title,
+    onClose,
+    children,
+}: {
+    win: Window;
+    anchor: HTMLElement | null;
+    title: string;
+    onClose: () => void;
+    children: React.ReactNode;
+}) => {
+    const [host] = useState(() => {
+        // Apps and JupyterLab style the layout through its ancestors, e.g. the font size of an output area or a
+        // selector scoped to a viewer class, so we rebuild the ancestors of the main layout (`anchor`) around the
+        // popup content, with display: contents so that they draw no box
+        let parent = win.document.body;
+        const ancestors: HTMLElement[] = [];
+        for (let node = anchor?.parentElement; node && node !== document.body; node = node.parentElement) {
+            ancestors.unshift(node);
+        }
+        for (const node of ancestors) {
+            const copy = win.document.createElement(node.tagName);
+            for (const attr of Array.from(node.attributes)) copy.setAttribute(attr.name, attr.value);
+            copy.style.setProperty("display", "contents", "important");
+            parent.appendChild(copy);
+            parent = copy;
+        }
+        const host = win.document.createElement("div");
+        host.className = "dock-popup";
+        win.document.body.style.margin = "0";
+        parent.appendChild(host);
+        return host;
+    });
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+
+    useEffect(() => {
+        win.document.title = title;
+    }, [win, title]);
+
+    useEffect(() => {
+        const source = document;
+        const target = win.document;
+        // We keep one copy per style sheet of the main window and rewrite it when its rules change, which we check by
+        // their number for the sheets filled by insertRule, since CSS-in-JS libraries add rules without changing
+        // the DOM, and by the text of the other style elements
+        const copies = new Map<Node, { node: HTMLElement; key: string }>();
+        const syncStyles = () => {
+            const owners = new Set<Node>();
+            for (const sheet of Array.from(source.styleSheets)) {
+                const owner = sheet.ownerNode as HTMLElement;
+                owners.add(owner);
+                let copy = copies.get(owner);
+                if (!copy) {
+                    const node = target.createElement(owner.nodeName === "LINK" ? "link" : "style");
+                    if (owner.nodeName === "LINK") {
+                        node.setAttribute("rel", "stylesheet");
+                        node.setAttribute("href", (owner as HTMLLinkElement).href);
+                    }
+                    target.head.appendChild(node);
+                    copy = { node, key: "" };
+                    copies.set(owner, copy);
+                }
+                if (owner.nodeName === "LINK") continue;
+                const texts = insertedRules.get(sheet);
+                const key = texts ? `${texts.length}` : owner.textContent || `${sheet.cssRules.length}`;
+                if (copy.key !== key) {
+                    copy.node.textContent = texts
+                        ? texts.join("\n")
+                        : owner.textContent || Array.from(sheet.cssRules, (rule) => rule.cssText).join("\n");
+                    copy.key = key;
+                }
+            }
+            copies.forEach((copy, owner) => {
+                if (!owners.has(owner)) {
+                    copy.node.remove();
+                    copies.delete(owner);
+                }
+            });
+            // The theme of the page lives in these attributes, e.g. data-theme or data-jp-theme-light in JupyterLab
+            for (const [from, to] of [
+                [source.documentElement, target.documentElement],
+                [source.body, target.body],
+            ]) {
+                for (const attr of Array.from(from.attributes)) {
+                    if (attr.name !== "style") to.setAttribute(attr.name, attr.value);
+                }
+            }
+        };
+        syncStyles();
+        const observer = new MutationObserver(syncStyles);
+        observer.observe(source.head, { childList: true, subtree: true, characterData: true });
+        observer.observe(source.documentElement, { attributes: true });
+        observer.observe(source.body, { attributes: true });
+        const timer = setInterval(syncStyles, 1000);
+        const handleClose = () => onCloseRef.current();
+        win.addEventListener("pagehide", handleClose);
+        return () => {
+            observer.disconnect();
+            clearInterval(timer);
+            win.removeEventListener("pagehide", handleClose);
+        };
+    }, [win]);
+
+    return ReactDOM.createPortal(children, host);
 };
 
 /**
@@ -643,24 +824,21 @@ export const Panel = (props: PanelProps) => {
  * Main layout component that organizes panels and handles drag and drop.
  *
  * The Layout component takes child panel components, constructs an initial layout configuration,
- * and renders the panel structure using NestedPanel. It also wraps the layout in a DndProvider
- * if drag and drop support is enabled.
+ * and renders the panel structure using NestedPanel. Panels can be popped out into popup windows,
+ * and their tabs dragged between all the windows of the layout.
  *
  * @param children The children `Panel` components to render within the layout.
  * @param defaultConfig The default layout configuration to use.
- * @param wrapDnd A boolean flag to enable or disable drag and drop support (default: true).
  * @param collapseTabsOnMobile If true, auto-detect mobile devices and collapse the whole layout into a single tabbed panel.
  * @returns A React element representing the complete panel layout.
  */
 export function Layout({
     children,
     defaultConfig,
-    wrapDnd = true,
     collapseTabsOnMobile = true,
 }: {
     children: React.ReactElement<PanelProps>[] | React.ReactElement<PanelProps>;
     defaultConfig?: DefaultLayoutConfig;
-    wrapDnd?: boolean;
     collapseTabsOnMobile?: boolean | string[];
 }) {
     const children_array = React.Children.toArray(children) as React.ReactElement<PanelProps>[];
@@ -682,7 +860,10 @@ export function Layout({
         ]),
     );
     const panelElements = useRef<Map<LayoutConfig, HTMLDivElement>>(new Map());
-    const [rootConfig, setRootConfig] = useState<LayoutConfig>(() => {
+    const drag = useRef<DragState | null>(null);
+    const popupWindows = useRef<Map<string, Window>>(new Map());
+    const mainContainer = useRef<HTMLDivElement | null>(null);
+    const [dock, setDock] = useState<{ main: LayoutConfig; popups: Popup[] }>(() => {
         const base: LayoutConfig = defaultConfig
             ? normalizeConfig(defaultConfig, children_array.length)
             : {
@@ -709,70 +890,134 @@ export function Layout({
                         !collapseTabsOnMobile.includes(name),
                 ),
             ];
-            return {
-                kind: "leaf",
-                tabs: tabs,
-                tabIndex: 0,
-                size: 100,
-            };
+            return { main: { kind: "leaf", tabs: tabs, tabIndex: 0, size: 100 }, popups: [] };
         }
-        return base;
+        return { main: base, popups: [] };
     });
-    let config = rootConfig;
-    let nextConfig = rootConfig;
 
-    if (nextConfig.kind !== "leaf" || nextConfig.tabs.length > 0) {
-        nextConfig = filterPanels(panelNames, nextConfig) || { kind: "leaf", tabs: [], tabIndex: 0, size: 100 };
+    // Panels removed from the children leave their window, and new panels go into the main window at their place
+    let main = dock.main;
+    if (main.kind !== "leaf" || main.tabs.length > 0) {
+        main = filterPanels(panelNames, main) || emptyLeaf();
     }
-
-    const tabs = getLayoutTabs(nextConfig);
-    const missingPanels = panelNames.filter((name) => !tabs.includes(name));
-    if (missingPanels.length > 0) {
-        missingPanels.forEach((name) => {
-            nextConfig = insertPanel(placementByName.get(name), name, nextConfig);
+    const popups = dock.popups.flatMap((popup) => {
+        const config = filterPanels(panelNames, popup.config);
+        if (!config || !isRenderableConfig(config)) return [];
+        return [config === popup.config ? popup : { ...popup, config }];
+    });
+    const tabs = [main, ...popups.map((popup) => popup.config)].flatMap(getLayoutTabs);
+    panelNames
+        .filter((name) => !tabs.includes(name))
+        .forEach((name) => {
+            main = insertPanel(placementByName.get(name), name, main);
         });
+    if (main !== dock.main || popups.length !== dock.popups.length || popups.some((p, i) => p !== dock.popups[i])) {
+        setDock({ main, popups });
     }
 
-    if (nextConfig !== rootConfig) {
-        config = nextConfig;
-        setRootConfig(nextConfig);
-    }
-
-    const handleDrop = (zone: Zone, name: string) => {
-        const newConfig = movePanel(zone, name, rootConfig);
-        setRootConfig(newConfig!);
-    };
-
+    // Applies a change of leaves to every window, the leaf that holds the tab being in only one of them
+    const updateLeaves = (name: string, update: (leaf: LeafLayoutConfig) => LeafLayoutConfig) =>
+        setDock((dock) => ({
+            main: updateLeaf(dock.main, name, update),
+            popups: dock.popups.map((popup) => {
+                const config = updateLeaf(popup.config, name, update);
+                return config === popup.config ? popup : { ...popup, config };
+            }),
+        }));
     // Selecting a tab also expands its panel, which is how a click on a collapsed strip unfolds it
     const select = (name: string) =>
-        setRootConfig((root) =>
-            updateLeaf(root, name, (leaf) => ({ ...leaf, tabIndex: leaf.tabs.indexOf(name), collapsed: false })),
-        );
-    const toggleCollapse = (name: string) =>
-        setRootConfig((root) => updateLeaf(root, name, (leaf) => ({ ...leaf, collapsed: !leaf.collapsed })));
+        updateLeaves(name, (leaf) => ({ ...leaf, tabIndex: leaf.tabs.indexOf(name), collapsed: false }));
+    const toggleCollapse = (name: string) => updateLeaves(name, (leaf) => ({ ...leaf, collapsed: !leaf.collapsed }));
 
-    const container = (
-        <DockContext.Provider
-            value={{
-                leaves: namedChildren,
-                panelElements: panelElements.current,
-                root: config,
-                select,
-                toggleCollapse,
-            }}
-        >
-            <div className="container">
-                {isRenderableConfig(config) ? (
-                    <NestedPanel config={config} />
-                ) : (
-                    <div style={{ width: "100%", height: "100%" }} />
-                )}
-                <Overlay panelElements={panelElements} onDrop={handleDrop} rootConfig={config} />
-            </div>
-        </DockContext.Provider>
+    // The dropped tab leaves its window and goes into the zone, which may be in another window. A popup left
+    // without panels closes.
+    const onDrop = (zone: Zone, name: string) =>
+        setDock((dock) => ({
+            main: movePanel(zone, name, dock.main) || emptyLeaf(),
+            popups: dock.popups.flatMap((popup) => {
+                const config = movePanel(zone, name, popup.config);
+                return config ? [{ ...popup, config }] : [];
+            }),
+        }));
+
+    const popOut = (name: string, scope: PopOutScope) => {
+        const detached = detachNode(main, name, scope);
+        if (!detached) return;
+        // The popup opens over the panels it takes
+        const rect = panelElements.current.get(detached.source)!.getBoundingClientRect();
+        const id = `${Date.now()}-${Math.round(Math.random() * 1e6)}`;
+        // We open the window right away, since browsers only allow popups during a click, and with an empty URL so
+        // that its address bar shows about:blank and not a second copy of the app
+        const win = window.open(
+            "",
+            `dock-${id}`,
+            `popup=yes,width=${Math.round(rect.width)},height=${Math.round(rect.height)},` +
+                `left=${Math.round(window.screenX + rect.left)},top=${Math.round(window.screenY + rect.top)}`,
+        );
+        // The browser returns null when it blocks the popup
+        if (!win) return;
+        popupWindows.current.set(id, win);
+        setDock((dock) => ({
+            main: detached.rest || emptyLeaf(),
+            popups: [...dock.popups, { id, config: detached.node, place: detached.place }],
+        }));
+    };
+
+    // The panels of a popup go back where they came from in the main window
+    const dockBack = (popupId: string) =>
+        setDock((dock) => {
+            const popup = dock.popups.find((popup) => popup.id === popupId);
+            if (!popup) return dock;
+            return {
+                main: attachNode(dock.main, popup.config, popup.place),
+                popups: dock.popups.filter((other) => other !== popup),
+            };
+        });
+
+    // A popup leaves the state when it docks back or loses its last tab, then we close its window
+    useEffect(() => {
+        popupWindows.current.forEach((win, id) => {
+            if (!dock.popups.some((popup) => popup.id === id)) {
+                popupWindows.current.delete(id);
+                win.close();
+            }
+        });
+    });
+    // The popups close with the layout and with the page
+    useEffect(() => {
+        const windows = popupWindows.current;
+        const closeAll = () => windows.forEach((win) => win.close());
+        window.addEventListener("pagehide", closeAll);
+        return () => {
+            window.removeEventListener("pagehide", closeAll);
+            closeAll();
+        };
+    }, []);
+
+    const shared = {
+        leaves: namedChildren,
+        panelElements: panelElements.current,
+        drag,
+        select,
+        toggleCollapse,
+        popOut,
+        dockBack,
+        onDrop,
+    };
+    return (
+        <>
+            <DockWindow shared={shared} root={main} containerRef={mainContainer} />
+            {popups.map((popup) => (
+                <PopupWindow
+                    key={popup.id}
+                    win={popupWindows.current.get(popup.id)!}
+                    anchor={mainContainer.current}
+                    title={getRenderableTabs(getLayoutTabs(popup.config)).join(", ")}
+                    onClose={() => dockBack(popup.id)}
+                >
+                    <DockWindow shared={shared} root={popup.config} popupId={popup.id} />
+                </PopupWindow>
+            ))}
+        </>
     );
-    if (wrapDnd) {
-        return <DndProvider backend={HTML5Backend}>{container}</DndProvider>;
-    }
-    return container;
 }
