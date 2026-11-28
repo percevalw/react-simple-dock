@@ -1,8 +1,9 @@
-import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom";
 import "./index.css";
 import {
     LayoutConfig,
+    LayoutHandle,
     LeafLayoutConfig,
     PanelProps,
     PanelPlacement,
@@ -17,15 +18,20 @@ import {
     countExpandedLeaves,
     detachNode,
     filterPanels,
+    findLeafPathByTab,
+    getCollapsedTabs,
     getLayoutTabs,
+    getNodeAtPath,
     getRenderableTabs,
     insertPanel,
     isAnchorTab,
     isCollapsedConfig,
     isRenderableConfig,
+    mapLeaves,
     movePanel,
-    updateLeaf,
 } from "./utils";
+
+export type { LayoutHandle, PopOutScope } from "./types";
 
 type Axis = "row" | "column";
 
@@ -55,12 +61,15 @@ type Popup = { id: string; config: LayoutConfig; place: PanelPlacement | null };
 
 /**
  * Values the Layout shares with all its windows: the panel contents, the DOM element of each rendered config (read by
- * resizing and by the drop zones), the dragged tab and the actions triggered from the tab headers
+ * resizing and by the drop zones), the dragged tab, the focused tab, and the actions triggered from the tab headers
+ * and from their right-click menu
  */
 type LayoutShared = {
     leaves: Leaves;
     panelElements: Map<LayoutConfig, HTMLDivElement>;
     drag: React.MutableRefObject<DragState | null>;
+    focused: string | null;
+    setFocused: (name: string) => void;
     select: (name: string) => void;
     toggleCollapse: (name: string) => void;
     popOut: (name: string, scope: PopOutScope) => void;
@@ -69,12 +78,37 @@ type LayoutShared = {
 };
 
 /**
- * Values read by the panels of a window: the shared values of the Layout, the root config of the window and the id of
- * its popup (undefined in the main window)
+ * Values read by the panels of a window: the shared values of the Layout, the root config of the window, the id of
+ * its popup (undefined in the main window) and the opening of the right-click menu of a tab in this window
  */
-const DockContext = React.createContext<LayoutShared & { root: LayoutConfig; popupId?: string }>(null as any);
+const DockContext = React.createContext<
+    LayoutShared & {
+        root: LayoutConfig;
+        popupId?: string;
+        openMenu: (e: React.MouseEvent, name: string) => void;
+    }
+>(null as any);
 
 const emptyLeaf = (): LeafLayoutConfig => ({ kind: "leaf", tabs: [], tabIndex: 0, size: 100 });
+
+// A panel can collapse when it has siblings, and when it is not the last expanded panel of its window, since the
+// strips would otherwise float in an empty layout
+const isCollapsible = (root: LayoutConfig, leaf: LeafLayoutConfig) =>
+    leaf !== root && (!!leaf.collapsed || countExpandedLeaves(root) > 1);
+
+/**
+ * Runs `effect` with `value` when the content of `value` changes, used to apply the props given by the app and to call
+ * its callbacks when the user changes the layout. With `initial`, the first value runs the effect too.
+ */
+const useValueEffect = <T,>(value: T, effect: (value: T) => void, initial: boolean) => {
+    const key = JSON.stringify(value);
+    const last = useRef(initial ? undefined : key);
+    useEffect(() => {
+        if (last.current === key) return;
+        last.current = key;
+        effect(value);
+    });
+};
 
 // Text given to insertRule for each style sheet, copied into the popups. Chrome reads back a rule whose shorthand
 // uses var() and is then partly overridden as empty longhands, e.g. the Joy button rule `border: var(--w) solid;
@@ -254,7 +288,7 @@ const TabHandle = ({
     onClick: (name: string) => void;
     children: React.ReactNode;
 }) => {
-    const { drag } = useContext(DockContext);
+    const { drag, openMenu } = useContext(DockContext);
     const handleDragStart = (e: React.DragEvent<HTMLDivElement>) => {
         const handle = e.currentTarget;
         const before = handle.previousSibling as HTMLDivElement;
@@ -288,6 +322,7 @@ const TabHandle = ({
             onDragStart={handleDragStart}
             onDragEnd={() => endDrag(drag)}
             onClick={() => onClick(name)}
+            onContextMenu={(e) => openMenu(e, name)}
         >
             {children}
         </div>
@@ -295,11 +330,12 @@ const TabHandle = ({
 };
 
 /**
- * Tab bar of a leaf, followed by the icons of the panel actions (collapse, and pop out or dock back). When the leaf is collapsed, this bar is the whole
- * panel (a vertical strip in a row) and clicking a tab expands the panel on that tab.
+ * Tab bar of a leaf, followed by the icons of the panel actions (collapse, and pop out or dock back). When the leaf
+ * is collapsed, this bar is the whole panel (a vertical strip in a row) and clicking a tab expands the panel on that
+ * tab.
  */
-const TabHeader = ({ config, collapsible }: { config: LeafLayoutConfig; collapsible: boolean }) => {
-    const { leaves, select, toggleCollapse, popOut, dockBack, popupId } = useContext(DockContext);
+const TabHeader = ({ config }: { config: LeafLayoutConfig }) => {
+    const { leaves, root, select, toggleCollapse, popOut, dockBack, popupId } = useContext(DockContext);
     const renderableTabs = getRenderableTabs(config.tabs);
     const selectedTab = config.tabs[config.tabIndex];
     return (
@@ -322,7 +358,7 @@ const TabHeader = ({ config, collapsible }: { config: LeafLayoutConfig; collapsi
                     <div className="tab-placeholder" />
                 </div>
                 <div className="tab-actions">
-                    {collapsible && (
+                    {isCollapsible(root, config) && (
                         <HeaderAction
                             icon={config.collapsed ? "expand" : "collapse"}
                             title={config.collapsed ? "Expand panel" : "Collapse panel"}
@@ -363,7 +399,7 @@ const TabHeader = ({ config, collapsible }: { config: LeafLayoutConfig; collapsi
  * container itself is a strip of its parent, so its children inherit the parent axis and share the strip evenly.
  */
 const NestedPanel = React.memo(({ config, axis }: { config: LayoutConfig; axis?: Axis }) => {
-    const { leaves, panelElements, root } = useContext(DockContext);
+    const { leaves, panelElements, focused, setFocused } = useContext(DockContext);
     const panelRef = useRef<HTMLDivElement>(null);
     const panelContentRef = useRef<HTMLDivElement>(null);
 
@@ -380,13 +416,21 @@ const NestedPanel = React.memo(({ config, axis }: { config: LayoutConfig; axis?:
             selected && !isAnchorTab(selected) && leaves[selected]
                 ? selected
                 : getRenderableTabs(config.tabs).find((tab) => leaves[tab]) || null;
-        // We keep at least one expanded panel in the window, otherwise the strips would float in an empty layout
-        const collapsible = axis !== undefined && (!!config.collapsed || countExpandedLeaves(root) > 1);
+        // A click or a keyboard focus in the content of the panel focuses its active tab, a click on a tab focuses
+        // it by selecting it, while the action icons of the header leave the focus alone
+        const handleFocus = (e: React.SyntheticEvent) => {
+            if (activeTab && !(e.target as Element).closest(".tab-header-row")) setFocused(activeTab);
+        };
         return (
-            <div className={`leaf panel${config.collapsed ? ` collapsed collapsed-${axis}` : ""}`} ref={panelRef}>
-                {getRenderableTabs(config.tabs).length > 0 ? (
-                    <TabHeader config={config} collapsible={collapsible} />
-                ) : null}
+            <div
+                className={`leaf panel${config.collapsed ? ` collapsed collapsed-${axis}` : ""}${
+                    activeTab !== null && activeTab === focused ? " focused" : ""
+                }`}
+                ref={panelRef}
+                onMouseDownCapture={handleFocus}
+                onFocusCapture={handleFocus}
+            >
+                {getRenderableTabs(config.tabs).length > 0 ? <TabHeader config={config} /> : null}
                 {/* The content stays mounted while collapsed so that it keeps its state */}
                 <div className="panel-content" style={config.collapsed ? { display: "none" } : undefined}>
                     {activeTab ? (
@@ -672,8 +716,16 @@ const DockWindow = ({
         if (zone) onDrop(zone, state.name);
     };
 
+    // The right-click menu of a tab opens at the pointer, in the window of this tab
+    const [menu, setMenu] = useState<{ name: string; left: number; top: number } | null>(null);
+    const openMenu = (e: React.MouseEvent, name: string) => {
+        e.preventDefault();
+        const origin = containerRef.current!.getBoundingClientRect();
+        setMenu({ name, left: e.clientX - origin.left, top: e.clientY - origin.top });
+    };
+
     return (
-        <DockContext.Provider value={{ ...shared, root, popupId }}>
+        <DockContext.Provider value={{ ...shared, root, popupId, openMenu }}>
             <div
                 className="container"
                 ref={containerRef}
@@ -687,8 +739,80 @@ const DockWindow = ({
                     <div style={{ width: "100%", height: "100%" }} />
                 )}
                 <div className="tab-handle-overlay" ref={overlayRef} />
+                {menu && (
+                    <TabMenu
+                        name={menu.name}
+                        style={{ left: menu.left, top: menu.top }}
+                        onClose={() => setMenu(null)}
+                    />
+                )}
             </div>
         </DockContext.Provider>
+    );
+};
+
+/**
+ * Right-click menu of a tab. It collapses or expands the panel of the tab, and pops out the tab alone, its panel or
+ * the row or column that holds this panel, or in a popup, moves the popup back to the main window.
+ */
+const TabMenu = ({ name, style, onClose }: { name: string; style: React.CSSProperties; onClose: () => void }) => {
+    const { root, popupId, toggleCollapse, popOut, dockBack } = useContext(DockContext);
+    const menuRef = useRef<HTMLDivElement>(null);
+
+    // A click elsewhere, Escape or leaving the window closes the menu
+    useEffect(() => {
+        const doc = menuRef.current!.ownerDocument;
+        const handleMouseDown = (e: MouseEvent) => {
+            if (!menuRef.current!.contains(e.target as Node)) onClose();
+        };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") onClose();
+        };
+        doc.addEventListener("mousedown", handleMouseDown);
+        doc.addEventListener("keydown", handleKeyDown);
+        doc.defaultView!.addEventListener("blur", onClose);
+        return () => {
+            doc.removeEventListener("mousedown", handleMouseDown);
+            doc.removeEventListener("keydown", handleKeyDown);
+            doc.defaultView!.removeEventListener("blur", onClose);
+        };
+    }, [onClose]);
+
+    const path = findLeafPathByTab(root, name)!;
+    const leaf = getNodeAtPath(root, path) as LeafLayoutConfig;
+    const parent = path.length > 0 ? getNodeAtPath(root, path.slice(0, -1)) : null;
+    const items: [string, () => void][] = [];
+    if (isCollapsible(root, leaf)) {
+        items.push([leaf.collapsed ? "Expand panel" : "Collapse panel", () => toggleCollapse(name)]);
+    }
+    if (popupId !== undefined) {
+        items.push(["Move back to the main window", () => dockBack(popupId)]);
+    } else {
+        if (getRenderableTabs(leaf.tabs).length > 1) {
+            items.push(["Open tab in new window", () => popOut(name, "tab")]);
+        }
+        items.push(["Open panel in new window", () => popOut(name, "panel")]);
+        if (parent) {
+            items.push([`Open ${parent.kind} in new window`, () => popOut(name, "split")]);
+        }
+    }
+    return (
+        <div className="tab-menu" role="menu" ref={menuRef} style={style}>
+            {items.map(([label, action]) => (
+                <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    className="tab-menu-item"
+                    onClick={() => {
+                        onClose();
+                        action();
+                    }}
+                >
+                    {label}
+                </button>
+            ))}
+        </div>
     );
 };
 
@@ -827,20 +951,49 @@ export const Panel = (props: PanelProps) => {
  * and renders the panel structure using NestedPanel. Panels can be popped out into popup windows,
  * and their tabs dragged between all the windows of the layout.
  *
+ * The props `collapsed`, `poppedOut` and `focused` apply when their value changes, and the callbacks
+ * `onCollapsedChange`, `onPoppedOutChange` and `onFocusedChange` run when the user changes them, so
+ * that an app can keep them in its state. The `ref` gives the methods of `LayoutHandle`.
+ *
  * @param children The children `Panel` components to render within the layout.
  * @param defaultConfig The default layout configuration to use.
  * @param collapseTabsOnMobile If true, auto-detect mobile devices and collapse the whole layout into a single tabbed panel.
+ * @param collapsed Names of the tabs whose panel is collapsed, the other panels expand.
+ * @param poppedOut Names of the tabs shown in popup windows: a panel pops out as a whole when all its tabs are listed,
+ * and a popup docks back when none of its tabs is listed. Browsers only open popups during a click.
+ * @param focused Name of the tab to select and focus, in its window.
+ * @param onCollapsedChange Called with the names of the tabs of the collapsed panels.
+ * @param onPoppedOutChange Called with the names of the tabs shown in popup windows.
+ * @param onFocusedChange Called with the active tab of the panel the user last clicked in.
  * @returns A React element representing the complete panel layout.
  */
-export function Layout({
-    children,
-    defaultConfig,
-    collapseTabsOnMobile = true,
-}: {
-    children: React.ReactElement<PanelProps>[] | React.ReactElement<PanelProps>;
-    defaultConfig?: DefaultLayoutConfig;
-    collapseTabsOnMobile?: boolean | string[];
-}) {
+export const Layout = React.forwardRef<
+    LayoutHandle,
+    {
+        children: React.ReactElement<PanelProps>[] | React.ReactElement<PanelProps>;
+        defaultConfig?: DefaultLayoutConfig;
+        collapseTabsOnMobile?: boolean | string[];
+        collapsed?: string[];
+        poppedOut?: string[];
+        focused?: string | null;
+        onCollapsedChange?: (names: string[]) => void;
+        onPoppedOutChange?: (names: string[]) => void;
+        onFocusedChange?: (name: string | null) => void;
+    }
+>(function Layout(
+    {
+        children,
+        defaultConfig,
+        collapseTabsOnMobile = true,
+        collapsed,
+        poppedOut,
+        focused: focusedProp,
+        onCollapsedChange,
+        onPoppedOutChange,
+        onFocusedChange,
+    },
+    ref,
+) {
     const children_array = React.Children.toArray(children) as React.ReactElement<PanelProps>[];
     const panelDefinitions = children_array.map((panel, i) => ({
         name: getPanelName(panel, i),
@@ -863,6 +1016,7 @@ export function Layout({
     const drag = useRef<DragState | null>(null);
     const popupWindows = useRef<Map<string, Window>>(new Map());
     const mainContainer = useRef<HTMLDivElement | null>(null);
+    const [focused, setFocused] = useState<string | null>(null);
     const [dock, setDock] = useState<{ main: LayoutConfig; popups: Popup[] }>(() => {
         const base: LayoutConfig = defaultConfig
             ? normalizeConfig(defaultConfig, children_array.length)
@@ -894,6 +1048,14 @@ export function Layout({
         }
         return { main: base, popups: [] };
     });
+    // The actions read and write the latest state through this ref, so that several actions in a row (e.g. popping out
+    // the tabs listed in `poppedOut`) each see the change of the previous one
+    const dockRef = useRef(dock);
+    dockRef.current = dock;
+    const commit = (next: { main: LayoutConfig; popups: Popup[] }) => {
+        dockRef.current = next;
+        setDock(next);
+    };
 
     // Panels removed from the children leave their window, and new panels go into the main window at their place
     let main = dock.main;
@@ -912,36 +1074,47 @@ export function Layout({
             main = insertPanel(placementByName.get(name), name, main);
         });
     if (main !== dock.main || popups.length !== dock.popups.length || popups.some((p, i) => p !== dock.popups[i])) {
-        setDock({ main, popups });
+        commit({ main, popups });
     }
 
-    // Applies a change of leaves to every window, the leaf that holds the tab being in only one of them
-    const updateLeaves = (name: string, update: (leaf: LeafLayoutConfig) => LeafLayoutConfig) =>
-        setDock((dock) => ({
-            main: updateLeaf(dock.main, name, update),
-            popups: dock.popups.map((popup) => {
-                const config = updateLeaf(popup.config, name, update);
+    // Applies a change of leaves to every window
+    const updateLeaves = (update: (leaf: LeafLayoutConfig) => LeafLayoutConfig) => {
+        const { main, popups } = dockRef.current;
+        commit({
+            main: mapLeaves(main, update),
+            popups: popups.map((popup) => {
+                const config = mapLeaves(popup.config, update);
                 return config === popup.config ? popup : { ...popup, config };
             }),
-        }));
+        });
+    };
     // Selecting a tab also expands its panel, which is how a click on a collapsed strip unfolds it
-    const select = (name: string) =>
-        updateLeaves(name, (leaf) => ({ ...leaf, tabIndex: leaf.tabs.indexOf(name), collapsed: false }));
-    const toggleCollapse = (name: string) => updateLeaves(name, (leaf) => ({ ...leaf, collapsed: !leaf.collapsed }));
+    const select = (name: string) => {
+        updateLeaves((leaf) =>
+            leaf.tabs.includes(name) ? { ...leaf, tabIndex: leaf.tabs.indexOf(name), collapsed: false } : leaf,
+        );
+        setFocused(name);
+    };
+    const setCollapsed = (name: string, collapsed: boolean) =>
+        updateLeaves((leaf) => (leaf.tabs.includes(name) ? { ...leaf, collapsed } : leaf));
+    const toggleCollapse = (name: string) =>
+        updateLeaves((leaf) => (leaf.tabs.includes(name) ? { ...leaf, collapsed: !leaf.collapsed } : leaf));
 
     // The dropped tab leaves its window and goes into the zone, which may be in another window. A popup left
     // without panels closes.
-    const onDrop = (zone: Zone, name: string) =>
-        setDock((dock) => ({
-            main: movePanel(zone, name, dock.main) || emptyLeaf(),
-            popups: dock.popups.flatMap((popup) => {
+    const onDrop = (zone: Zone, name: string) => {
+        const { main, popups } = dockRef.current;
+        commit({
+            main: movePanel(zone, name, main) || emptyLeaf(),
+            popups: popups.flatMap((popup) => {
                 const config = movePanel(zone, name, popup.config);
                 return config ? [{ ...popup, config }] : [];
             }),
-        }));
+        });
+    };
 
     const popOut = (name: string, scope: PopOutScope) => {
-        const detached = detachNode(main, name, scope);
+        const detached = detachNode(dockRef.current.main, name, scope);
         if (!detached) return;
         // The popup opens over the panels it takes
         const rect = panelElements.current.get(detached.source)!.getBoundingClientRect();
@@ -957,22 +1130,79 @@ export function Layout({
         // The browser returns null when it blocks the popup
         if (!win) return;
         popupWindows.current.set(id, win);
-        setDock((dock) => ({
+        commit({
             main: detached.rest || emptyLeaf(),
-            popups: [...dock.popups, { id, config: detached.node, place: detached.place }],
-        }));
+            popups: [...dockRef.current.popups, { id, config: detached.node, place: detached.place }],
+        });
     };
 
     // The panels of a popup go back where they came from in the main window
-    const dockBack = (popupId: string) =>
-        setDock((dock) => {
-            const popup = dock.popups.find((popup) => popup.id === popupId);
-            if (!popup) return dock;
-            return {
-                main: attachNode(dock.main, popup.config, popup.place),
-                popups: dock.popups.filter((other) => other !== popup),
-            };
+    const dockBack = (popupId: string) => {
+        const popup = dockRef.current.popups.find((popup) => popup.id === popupId);
+        if (!popup) return;
+        commit({
+            main: attachNode(dockRef.current.main, popup.config, popup.place),
+            popups: dockRef.current.popups.filter((other) => other !== popup),
         });
+    };
+    const findPopup = (name: string) => dockRef.current.popups.find((p) => getLayoutTabs(p.config).includes(name));
+
+    const focus = (name: string) => {
+        select(name);
+        const popup = findPopup(name);
+        (popup ? popupWindows.current.get(popup.id)! : window).focus();
+    };
+
+    // State reported to the app, as names of tabs
+    const collapsedTabs = [main, ...popups.map((popup) => popup.config)].flatMap(getCollapsedTabs);
+    const poppedOutTabs = popups.flatMap((popup) => getRenderableTabs(getLayoutTabs(popup.config)));
+
+    useValueEffect(
+        collapsed,
+        (names) => {
+            if (!names) return;
+            updateLeaves((leaf) => {
+                const isListed = leaf.tabs.some((tab) => names.includes(tab));
+                return !!leaf.collapsed === isListed ? leaf : { ...leaf, collapsed: isListed };
+            });
+        },
+        true,
+    );
+    useValueEffect(
+        poppedOut,
+        (names) => {
+            if (!names) return;
+            dockRef.current.popups
+                .filter((popup) => !getLayoutTabs(popup.config).some((tab) => names.includes(tab)))
+                .forEach((popup) => dockBack(popup.id));
+            names.forEach((name) => {
+                const path = findLeafPathByTab(dockRef.current.main, name);
+                if (!path) return;
+                const leafTabs = getRenderableTabs(
+                    (getNodeAtPath(dockRef.current.main, path) as LeafLayoutConfig).tabs,
+                );
+                popOut(name, leafTabs.every((tab) => names.includes(tab)) ? "panel" : "tab");
+            });
+        },
+        true,
+    );
+    useValueEffect(focusedProp, (name) => name && focus(name), true);
+    useValueEffect(collapsedTabs, (names) => onCollapsedChange?.(names), false);
+    useValueEffect(poppedOutTabs, (names) => onPoppedOutChange?.(names), false);
+    useValueEffect(focused, (name) => onFocusedChange?.(name), false);
+
+    useImperativeHandle(ref, () => ({
+        collapse: (name: string) => setCollapsed(name, true),
+        expand: (name: string) => setCollapsed(name, false),
+        toggleCollapse,
+        popOut: (name: string, scope: PopOutScope = "panel") => popOut(name, scope),
+        dockBack: (name: string) => {
+            const popup = findPopup(name);
+            if (popup) dockBack(popup.id);
+        },
+        focus,
+        getState: () => ({ collapsed: collapsedTabs, poppedOut: poppedOutTabs, focused }),
+    }));
 
     // A popup leaves the state when it docks back or loses its last tab, then we close its window
     useEffect(() => {
@@ -998,6 +1228,8 @@ export function Layout({
         leaves: namedChildren,
         panelElements: panelElements.current,
         drag,
+        focused,
+        setFocused,
         select,
         toggleCollapse,
         popOut,
@@ -1020,4 +1252,4 @@ export function Layout({
             ))}
         </>
     );
-}
+});
