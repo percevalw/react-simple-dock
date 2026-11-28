@@ -162,3 +162,9 @@ To build the python library and make it available in your environment:
 ```bash
 pip install .
 ```
+
+### Release
+
+Run the **Prepare Release PR** workflow with a version or a bump, and merge the PR it opens to publish
+`pret-simple-dock` on PyPI and `react-simple-dock` on npm. This needs a `RELEASE_PAT` secret and `release.yml` as
+trusted publisher on PyPI and npm. Each pushed branch also gets its builds on a `branch-<name>` pre-release.
