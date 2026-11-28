@@ -1,4 +1,4 @@
-## Unreleased
+## v0.3.0 (2026-11-28)
 
 - Collapse a panel in place with the icon at the end of its header: the panel shrinks into a strip of its tab
   headers right where it sits (a vertical strip in a row, a horizontal one in a column) and its siblings take the
