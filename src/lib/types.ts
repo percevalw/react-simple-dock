@@ -86,8 +86,7 @@ export type Zone = {
 };
 
 /**
- * Drag and drop item for tab header drag operations.
- *
- * Contains the panel name and a reference to the draggable element.
+ * What a pop out takes into its window: a single tab, its panel (the tab group), or the row or column that holds
+ * this panel.
  */
-export type DnDItem = { name: string; handleElement: HTMLDivElement };
+export type PopOutScope = "tab" | "panel" | "split";

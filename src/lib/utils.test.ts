@@ -1,4 +1,4 @@
-import { filterPanels, insertPanel, isCollapsedConfig, updateLeaf } from "./utils";
+import { attachNode, detachNode, filterPanels, insertPanel, isCollapsedConfig, updateLeaf } from "./utils";
 import { LayoutConfig } from "./types";
 
 describe("filterPanels", () => {
@@ -97,5 +97,47 @@ describe("isCollapsedConfig", () => {
         expect(isCollapsedConfig(collapsed)).toBe(true);
         // The untouched leaves keep their identity
         expect((collapsed as any).children[0]).toBe((config as any).children[0]);
+    });
+});
+
+describe("detachNode and attachNode", () => {
+    const config: LayoutConfig = {
+        kind: "row",
+        size: 100,
+        children: [
+            {
+                kind: "column",
+                size: 50,
+                children: [
+                    { kind: "leaf", tabs: ["Panel 1"], tabIndex: 0, size: 40 },
+                    { kind: "leaf", tabs: ["Panel 2"], tabIndex: 0, size: 30, collapsed: true },
+                    { kind: "leaf", tabs: ["Panel 3"], tabIndex: 0, size: 30 },
+                ],
+            },
+            { kind: "leaf", tabs: ["Panel 4", "Panel 5"], tabIndex: 0, size: 50 },
+        ],
+    };
+    const leafTabs = (config: LayoutConfig): string[][] =>
+        config.kind === "leaf" ? [config.tabs] : config.children.flatMap(leafTabs);
+
+    it("puts a middle panel back between its former neighbors", () => {
+        const { node, rest, place } = detachNode(config, "Panel 2", "panel")!;
+        expect(node).toMatchObject({ kind: "leaf", tabs: ["Panel 2"], collapsed: false });
+        expect(place).toEqual({ where: "top", of: "Panel 3" });
+        expect(leafTabs(rest!)).toEqual([["Panel 1"], ["Panel 3"], ["Panel 4", "Panel 5"]]);
+        expect(leafTabs(attachNode(rest, node, place))).toEqual(leafTabs(config));
+    });
+
+    it("puts a single tab back after the tab that preceded it", () => {
+        const { node, rest, place } = detachNode(config, "Panel 5", "tab")!;
+        expect(place).toEqual({ where: "after-tab", of: "Panel 4" });
+        expect(leafTabs(attachNode(rest, node, place))).toEqual(leafTabs(config));
+    });
+
+    it("takes the whole column of a panel with the split scope", () => {
+        const { node, rest, place } = detachNode(config, "Panel 1", "split")!;
+        expect(leafTabs(node)).toEqual([["Panel 1"], ["Panel 2"], ["Panel 3"]]);
+        expect(place).toEqual({ where: "left", of: "Panel 4" });
+        expect(leafTabs(attachNode(rest, node, place))).toEqual(leafTabs(config));
     });
 });

@@ -166,7 +166,7 @@ const insertTabRelative = (
 
 const insertSplitRelative = (
     inside: LayoutConfig,
-    name: string,
+    node: LayoutConfig,
     target: string,
     where: "left" | "right" | "top" | "bottom",
 ): LayoutConfig => {
@@ -179,12 +179,7 @@ const insertSplitRelative = (
     const insertBefore = where === "left" || where === "top";
     const next = cloneLayout(inside);
     const targetLeaf = getNodeAtPath(next, targetPath) as LeafLayoutConfig;
-    const newLeaf: LeafLayoutConfig = {
-        kind: "leaf",
-        tabs: [name],
-        tabIndex: 0,
-        size: 50,
-    };
+    const newLeaf: LayoutConfig = { ...node, size: 50 };
 
     if (targetPath.length === 0) {
         const originalRoot = next as LeafLayoutConfig;
@@ -208,7 +203,7 @@ const insertSplitRelative = (
         const currentTarget = parent.children[targetIndex] as LeafLayoutConfig;
         const insertedSize = currentTarget.size / 2;
         currentTarget.size -= insertedSize;
-        const insertedLeaf: LeafLayoutConfig = {
+        const insertedLeaf: LayoutConfig = {
             ...newLeaf,
             size: insertedSize,
         };
@@ -260,7 +255,109 @@ export const insertPanel = (place: PanelPlacement | undefined, name: string, ins
         return insertTabRelative(inside, name, target, where);
     }
 
-    return insertSplitRelative(inside, name, target, where);
+    return insertSplitRelative(inside, { kind: "leaf", tabs: [name], tabIndex: 0, size: 50 }, target, where);
+};
+
+/**
+ * Takes a tab, its panel (leaf) or the split (row or column) that holds this panel out of `inside`, so that the
+ * Layout can show it in a popup window.
+ *
+ * Returns
+ * -------
+ * node
+ *     The popped out config, whose panels are all expanded since it becomes the root of a window
+ * source
+ *     The leaf or the split of `inside` that `node` comes from, whose element gives the size of the popup
+ * rest
+ *     The config left in `inside`, null when nothing is left
+ * place
+ *     Where `node` goes back when its window closes: next to the tab or the sibling that followed it, otherwise
+ *     after the one that preceded it, and null when `node` was the whole of `inside`
+ */
+export const detachNode = (
+    inside: LayoutConfig,
+    name: string,
+    scope: "tab" | "panel" | "split",
+): { node: LayoutConfig; source: LayoutConfig; rest: LayoutConfig | null; place: PanelPlacement | null } | null => {
+    const leafPath = findLeafPathByTab(inside, name);
+    if (!leafPath) {
+        return null;
+    }
+    const leaf = getNodeAtPath(inside, leafPath) as LeafLayoutConfig;
+    const otherTabs = getRenderableTabs(leaf.tabs).filter((tab) => tab !== name);
+    const expand = (config: LayoutConfig): LayoutConfig =>
+        config.kind === "leaf" ? { ...config, collapsed: false } : { ...config, children: config.children.map(expand) };
+    const restOf = (node: LayoutConfig) => {
+        const tabs = getLayoutTabs(node);
+        return filterPanels(
+            getLayoutTabs(inside).filter((tab) => !tabs.includes(tab)),
+            inside,
+        );
+    };
+
+    if (scope === "tab" && otherTabs.length > 0) {
+        const node: LayoutConfig = { kind: "leaf", tabs: [name], tabIndex: 0, size: 100 };
+        const idx = leaf.tabs.indexOf(name);
+        const previous = getRenderableTabs(leaf.tabs.slice(0, idx)).pop();
+        const place: PanelPlacement = previous
+            ? { where: "after-tab", of: previous }
+            : { where: "before-tab", of: otherTabs[0] };
+        return { node, source: leaf, rest: restOf(node), place };
+    }
+
+    const path = scope === "split" ? leafPath.slice(0, -1) : leafPath;
+    const source = getNodeAtPath(inside, path);
+    const node = expand({ ...source, size: 100 });
+    if (path.length === 0) {
+        return { node, source, rest: null, place: null };
+    }
+    const parent = getNodeAtPath(inside, path.slice(0, -1)) as ContainerLayoutConfig;
+    const idx = path[path.length - 1];
+    const next = parent.children.slice(idx + 1).find(isRenderableConfig);
+    const previous = parent.children.slice(0, idx).filter(isRenderableConfig).pop();
+    const horizontal = parent.kind === "row";
+    const place: PanelPlacement | null = next
+        ? { where: horizontal ? "left" : "top", of: getRenderableTabs(getLayoutTabs(next))[0] }
+        : previous
+          ? { where: horizontal ? "right" : "bottom", of: getRenderableTabs(getLayoutTabs(previous)).pop()! }
+          : null;
+    return { node, source, rest: restOf(node), place };
+};
+
+/**
+ * Puts a config taken out by `detachNode` back into `inside` at `place`, or on the right of everything when the
+ * tab of `place` is gone, used when a popup window closes
+ */
+export const attachNode = (
+    inside: LayoutConfig | null,
+    node: LayoutConfig,
+    place: PanelPlacement | null,
+): LayoutConfig => {
+    if (!inside || !isRenderableConfig(inside)) {
+        return { ...node, size: inside?.size ?? 100 };
+    }
+    const where = place?.where;
+    if (!place || !getLayoutTabs(inside).includes(place.of)) {
+        return {
+            kind: "row",
+            size: inside.size,
+            children: [
+                { ...inside, size: 50 },
+                { ...node, size: 50 },
+            ],
+        };
+    }
+    if (where === "left" || where === "right" || where === "top" || where === "bottom") {
+        return insertSplitRelative(inside, node, place.of, where);
+    }
+    // A tab goes back in its former tab list, and several tabs keep their order after the first one
+    let next = inside;
+    let previous = place.of;
+    getRenderableTabs(getLayoutTabs(node)).forEach((tab, i) => {
+        next = insertTabRelative(next, tab, previous, i === 0 ? (where as "before-tab" | "after-tab") : "after-tab");
+        previous = tab;
+    });
+    return next;
 };
 
 /**

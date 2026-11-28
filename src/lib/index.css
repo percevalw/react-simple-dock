@@ -176,10 +176,11 @@ body[data-jp-theme-light] {
     */
 }
 
+/* Sizes along the tab bar, which runs from top to bottom in a vertical strip */
 .tab-placeholder {
-    width: 0;
-    transition: width 0.1s linear;
-    height: 0;
+    inline-size: 0;
+    transition: inline-size 0.1s linear;
+    block-size: 0;
 }
 
 .tab-handle {
