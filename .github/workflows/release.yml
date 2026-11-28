@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+jobs:
+  pypi:
+    name: Publish pret-simple-dock on PyPI
+    # The releases made before this workflow have bare tags, eg 0.2.5, and publish nothing
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      # Trusted Publishing to PyPI
+      id-token: write
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@v4
+
+      # The wheel holds the JupyterLab extension, built with Node by hatch-jupyter-builder
+      - name: 'Set up Node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+
+      - name: 'Set up Python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: 'Build wheel distribution'
+        run: |
+          pip install build
+          python -m build --wheel
+
+      - name: 'Publish package'
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  npm:
+    name: Publish react-simple-dock on npm
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Trusted Publishing to npm, which also signs the provenance of the package
+      id-token: write
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@v4
+
+      - name: 'Set up Node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          registry-url: "https://registry.npmjs.org"
+
+      # Trusted Publishing needs npm 11.5.1 or later
+      - name: 'Update npm'
+        run: npm install -g npm@latest
+
+      - name: 'Build library'
+        run: |
+          yarn install --frozen-lockfile
+          yarn build:lib
+
+      # A pre-release, eg 0.3.0-beta.1, goes to the next dist-tag so that `npm install react-simple-dock` keeps
+      # installing the last stable version
+      - name: 'Publish package'
+        run: |
+          version=$(node -p "require('./lib/package.json').version")
+          if [[ "$version" == *-* ]]; then tag=next; else tag=latest; fi
+          npm publish ./lib --access public --tag "$tag"
