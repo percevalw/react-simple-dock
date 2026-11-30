@@ -1,3 +1,9 @@
+## Unreleased
+
+- New panels now go into the popup that holds the tab of their `place`, eg an anchor tab of a popped out panel,
+  instead of the main window. An app that replaces the panels of a popup, eg when they follow the selected row, now
+  keeps them in that popup instead of closing it.
+
 ## v0.3.0 (2026-11-28)
 
 - Collapse a panel in place with the icon at the end of its header: the panel shrinks into a strip of its tab

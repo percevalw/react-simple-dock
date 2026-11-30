@@ -1057,22 +1057,31 @@ export const Layout = React.forwardRef<
         setDock(next);
     };
 
-    // Panels removed from the children leave their window, and new panels go into the main window at their place
+    // Panels removed from the children leave their window, and new panels go at their place in the window holding the
+    // tab of that place, by default the main window. A popped out panel keeps a copy of its anchor tabs, so the panels
+    // that replace those of a popup go into that popup, which closes only if it still has no panel
     let main = dock.main;
     if (main.kind !== "leaf" || main.tabs.length > 0) {
         main = filterPanels(panelNames, main) || emptyLeaf();
     }
-    const popups = dock.popups.flatMap((popup) => {
+    let popups = dock.popups.flatMap((popup) => {
         const config = filterPanels(panelNames, popup.config);
-        if (!config || !isRenderableConfig(config)) return [];
+        if (!config) return [];
         return [config === popup.config ? popup : { ...popup, config }];
     });
     const tabs = [main, ...popups.map((popup) => popup.config)].flatMap(getLayoutTabs);
     panelNames
         .filter((name) => !tabs.includes(name))
         .forEach((name) => {
-            main = insertPanel(placementByName.get(name), name, main);
+            const place = placementByName.get(name);
+            const idx = place ? popups.findIndex((popup) => getLayoutTabs(popup.config).includes(place.of)) : -1;
+            if (idx < 0) {
+                main = insertPanel(place, name, main);
+            } else {
+                popups[idx] = { ...popups[idx], config: insertPanel(place, name, popups[idx].config) };
+            }
         });
+    popups = popups.filter((popup) => isRenderableConfig(popup.config));
     if (main !== dock.main || popups.length !== dock.popups.length || popups.some((p, i) => p !== dock.popups[i])) {
         commit({ main, popups });
     }
