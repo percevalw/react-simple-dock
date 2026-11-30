@@ -3,6 +3,8 @@
 - A panel popped out above empty cells of its split, eg the first row of a grid above a table whose other rows stay
   empty until the app fills them, now also takes these cells into its popup, so the panels placed there later open in
   the popup too.
+- Closing a popup now puts its panels back into the cells of their anchor tabs in the main window, with the sizes of
+  these cells, so a grid popped out and docked back keeps the order and the height of its rows.
 
 ## v0.3.1 (2026-11-30)
 

@@ -165,7 +165,7 @@ describe("detachNode and attachNode", () => {
         expect(leafTabs(attachNode(rest, node, place))).toEqual(leafTabs(grid));
     });
 
-    it("takes the empty cells that follow a panel", () => {
+    it("takes the empty cells that follow a panel, and docks its panels back into their cells", () => {
         // The rows of a grid above a table, as a volume widget fills them in order, with only the first cell shown
         const leaf = (tabs: string[], size = 50) => ({ kind: "leaf" as const, tabs, tabIndex: 0, size });
         const grid: LayoutConfig = {
@@ -178,9 +178,13 @@ describe("detachNode and attachNode", () => {
                 leaf(["studies"], 28),
             ],
         };
-        const { node, place } = detachNode(grid, "CT 1", "panel")!;
+        const { node, rest, place } = detachNode(grid, "CT 1", "panel")!;
         expect(leafTabs(node)).toEqual([["@1-1", "CT 1"], ["@1-2"], ["@2-1"], ["@2-2"], ["@3-1"], ["@3-2"]]);
         expect(place).toEqual({ where: "top", of: "studies" });
+        // The grid fills its cells in the popup, then each panel goes back into its cell, the sizes unchanged
+        const filled = insertPanel({ where: "last-tab", of: "@2-1" }, "CT 3", node);
+        const back = attachNode(rest, filled, place);
+        expect(back).toEqual(insertPanel({ where: "last-tab", of: "@2-1" }, "CT 3", grid));
         // A table popped out below the grid takes none of its cells
         expect(leafTabs(detachNode(grid, "studies", "panel")!.node)).toEqual([["studies"]]);
     });
