@@ -317,13 +317,21 @@ export const detachNode = (
         path = path.slice(0, -1);
     }
     const source = getNodeAtPath(inside, path);
-    const node = expand({ ...source, size: 100 });
     if (path.length === 0) {
-        return { node, source, rest: null, place: null };
+        return { node: expand({ ...source, size: 100 }), source, rest: null, place: null };
     }
-    const parent = getNodeAtPath(inside, path.slice(0, -1)) as ContainerLayoutConfig;
+    // Since an app fills the cells of a grid in order, the empty cells that follow the panel in its split up to the
+    // next shown one also go along, eg the rows of a grid above a table, but not those before it
+    const parent = parentOf(path);
     const idx = path[path.length - 1];
-    const next = parent.children.slice(idx + 1).find(isRenderableConfig);
+    let last = idx;
+    while (last + 1 < parent.children.length && !isRenderableConfig(parent.children[last + 1])) last++;
+    const node = expand(
+        last > idx
+            ? { kind: parent.kind, size: 100, children: parent.children.slice(idx, last + 1) }
+            : { ...source, size: 100 },
+    );
+    const next = parent.children.slice(last + 1).find(isRenderableConfig);
     const previous = parent.children.slice(0, idx).filter(isRenderableConfig).pop();
     const horizontal = parent.kind === "row";
     const place: PanelPlacement | null = next
@@ -346,7 +354,24 @@ export const attachNode = (
     if (!inside || !isRenderableConfig(inside)) {
         return { ...node, size: inside?.size ?? 100 };
     }
-    // The main window kept a copy of the anchor tabs of the popup, which brings its own back
+    // The main window kept the cells of the popup with their anchor tabs and sizes, eg the cells of a grid, so when
+    // each leaf of the popup with panels has an anchor there, its panels go back into the leaf of that anchor
+    const kept = new Set(getLayoutTabs(inside).filter(isAnchorTab));
+    const leaves = (config: LayoutConfig): LeafLayoutConfig[] =>
+        config.kind === "leaf" ? [config] : config.children.flatMap(leaves);
+    const shown = leaves(node).filter((leaf) => getRenderableTabs(leaf.tabs).length > 0);
+    if (shown.every((leaf) => leaf.tabs.some((tab) => kept.has(tab)))) {
+        return shown.reduce((config, popupLeaf) => {
+            const anchor = popupLeaf.tabs.find((tab) => kept.has(tab))!;
+            const selected = popupLeaf.tabs[popupLeaf.tabIndex];
+            return mapLeaves(config, (leaf) => {
+                if (!leaf.tabs.includes(anchor)) return leaf;
+                const tabs = [...leaf.tabs, ...getRenderableTabs(popupLeaf.tabs)];
+                return { ...leaf, tabs, tabIndex: Math.max(0, tabs.indexOf(selected)) };
+            });
+        }, inside);
+    }
+    // Otherwise the main window copy of the anchor tabs of the popup is dropped, as the popup brings its own back
     inside = filterPanels(getRenderableTabs(getLayoutTabs(inside)), inside, getLayoutTabs(node).filter(isAnchorTab))!;
     const where = place?.where;
     if (!place || !getLayoutTabs(inside).includes(place.of)) {

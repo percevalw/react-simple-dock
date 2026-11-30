@@ -196,4 +196,47 @@ describe("Layout popups", () => {
         expect(tabsOf(container)).toEqual(["notes"]);
     });
 
+    it("puts the panels placed in the rows that follow a popped out panel into its popup", () => {
+        const opened = openPopups();
+        const ref = React.createRef<LayoutHandle>();
+        // Rows of cells above a notes panel in the same column, filled in order
+        const grid = {
+            kind: "column" as const,
+            children: [
+                {
+                    kind: "row" as const,
+                    children: [
+                        { kind: "leaf" as const, tabs: ["@1-1"] },
+                        { kind: "leaf" as const, tabs: ["@1-2"] },
+                    ],
+                },
+                { kind: "row" as const, children: [{ kind: "leaf" as const, tabs: ["@2-1"] }] },
+                { kind: "leaf" as const, tabs: ["notes"] },
+            ],
+        };
+        const cells = (names: string[]) => [
+            <Panel key="notes" name="notes">
+                <div>notes content</div>
+            </Panel>,
+            ...names.map((name, idx) => (
+                <Panel key={name} name={name} place={{ where: "last-tab", of: ["@1-1", "@1-2", "@2-1"][idx] }}>
+                    <div>{name} content</div>
+                </Panel>
+            )),
+        ];
+        const { container, rerender } = render(
+            <Layout ref={ref} defaultConfig={grid}>
+                {cells(["CT 1"])}
+            </Layout>,
+        );
+        act(() => ref.current!.popOut("CT 1", "panel"));
+        rerender(
+            <Layout ref={ref} defaultConfig={grid}>
+                {cells(["CT 1", "CT 2", "CT 3"])}
+            </Layout>,
+        );
+        expect(tabsOf(opened[0].document)).toEqual(["CT 1", "CT 2", "CT 3"]);
+        expect(tabsOf(container)).toEqual(["notes"]);
+    });
+
 });
