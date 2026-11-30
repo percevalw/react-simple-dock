@@ -154,4 +154,46 @@ describe("Layout popups", () => {
         expect(ref.current!.getState().poppedOut).toEqual(["MR 1", "MR 2"]);
     });
 
+    it("puts the panels placed in the empty cells around a popped out panel into its popup", () => {
+        const opened = openPopups();
+        const ref = React.createRef<LayoutHandle>();
+        // A column of two cells that an app fills from the second series on, next to a notes panel
+        const grid = {
+            kind: "row" as const,
+            children: [
+                {
+                    kind: "column" as const,
+                    children: [
+                        { kind: "leaf" as const, tabs: ["@1-1"] },
+                        { kind: "leaf" as const, tabs: ["@1-2"] },
+                    ],
+                },
+                { kind: "leaf" as const, tabs: ["notes"] },
+            ],
+        };
+        const cells = (names: string[]) => [
+            <Panel key="notes" name="notes">
+                <div>notes content</div>
+            </Panel>,
+            ...names.map((name, idx) => (
+                <Panel key={name} name={name} place={{ where: "last-tab", of: `@1-${idx + 1}` }}>
+                    <div>{name} content</div>
+                </Panel>
+            )),
+        ];
+        const { container, rerender } = render(
+            <Layout ref={ref} defaultConfig={grid}>
+                {cells(["CT 1"])}
+            </Layout>,
+        );
+        act(() => ref.current!.popOut("CT 1", "panel"));
+        rerender(
+            <Layout ref={ref} defaultConfig={grid}>
+                {cells(["CT 1", "CT 2"])}
+            </Layout>,
+        );
+        expect(tabsOf(opened[0].document)).toEqual(["CT 1", "CT 2"]);
+        expect(tabsOf(container)).toEqual(["notes"]);
+    });
+
 });

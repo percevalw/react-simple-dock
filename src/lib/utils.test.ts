@@ -140,4 +140,28 @@ describe("detachNode and attachNode", () => {
         expect(place).toEqual({ where: "left", of: "Panel 4" });
         expect(leafTabs(attachNode(rest, node, place))).toEqual(leafTabs(config));
     });
+
+    it("takes the empty anchor cells around a panel alone in its split", () => {
+        // A 2 x 2 grid of anchor cells that an app fills later, the first one holding the only shown panel
+        const leaf = (tabs: string[]) => ({ kind: "leaf" as const, tabs, tabIndex: 0, size: 50 });
+        const grid: LayoutConfig = {
+            kind: "row",
+            size: 100,
+            children: [
+                {
+                    kind: "column",
+                    size: 70,
+                    children: [
+                        { kind: "row", size: 50, children: [leaf(["@1-1", "CT 1"]), leaf(["@1-2"])] },
+                        { kind: "row", size: 50, children: [leaf(["@2-1"]), leaf(["@2-2"])] },
+                    ],
+                },
+                { ...leaf(["notes"]), size: 30 },
+            ],
+        };
+        const { node, rest, place } = detachNode(grid, "CT 1", "panel")!;
+        expect(leafTabs(node)).toEqual([["@1-1", "CT 1"], ["@1-2"], ["@2-1"], ["@2-2"]]);
+        expect(place).toEqual({ where: "left", of: "notes" });
+        expect(leafTabs(attachNode(rest, node, place))).toEqual(leafTabs(grid));
+    });
 });
