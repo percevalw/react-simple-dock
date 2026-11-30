@@ -1,4 +1,4 @@
-## Unreleased
+## v0.3.1 (2026-11-30)
 
 - New panels now go into the popup that holds the tab of their `place`, eg an anchor tab of a popped out panel,
   instead of the main window. An app that replaces the panels of a popup, eg when they follow the selected row, now
