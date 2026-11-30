@@ -42,6 +42,16 @@ test("pop a panel out into an about:blank window and dock it back", async ({ pag
     const popup = await popOut(page, "panel-2");
     await expect(popup.locator(".App-logo")).toHaveCSS("border-top-width", "3px");
     await expect(popup.locator(".App-logo")).toHaveCSS("padding-top", "7px");
+    // A rule hiding the main window content through a body class, as an app does while it shows a view fullscreen,
+    // also matches the copies in the popup but leaves its content visible
+    await page.evaluate(() => {
+        document.head.appendChild(document.createElement("style")).textContent =
+            "body.fullscreen .layout-host { visibility: hidden }";
+        document.body.classList.add("fullscreen");
+    });
+    await expect(popup.locator("body")).toHaveClass(/fullscreen/);
+    await expect(popup.locator(".App-logo")).toBeVisible();
+    await page.evaluate(() => document.body.classList.remove("fullscreen"));
 
     expect(popup.url()).toBe("about:blank");
     expect(await popup.title()).toBe("panel-2");
