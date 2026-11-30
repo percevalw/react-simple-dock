@@ -6,6 +6,8 @@
 - The content of a popup now stays visible when the app hides its main window content through a class of the body,
   eg `body.fullscreen > #main { visibility: hidden }` while it shows a view fullscreen, since the popup copies these
   classes and the elements around the layout.
+- A panel popped out alone in its split now takes the empty anchor cells of that split along, eg the other cells of a
+  grid that the app fills later, so the panels placed in these cells also open in the popup.
 
 ## v0.3.0 (2026-11-28)
 

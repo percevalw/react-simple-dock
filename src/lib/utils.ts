@@ -309,7 +309,13 @@ export const detachNode = (
         return { node, source: leaf, rest: restOf(node), place };
     }
 
-    const path = scope === "split" ? leafPath.slice(0, -1) : leafPath;
+    // A panel or a split alone in its parent also takes the empty anchor cells around it, eg the other cells of a grid
+    // that the app fills later, so that the panels placed in these cells go into the popup
+    let path = scope === "split" ? leafPath.slice(0, -1) : leafPath;
+    const parentOf = (path: number[]) => getNodeAtPath(inside, path.slice(0, -1)) as ContainerLayoutConfig;
+    while (path.length && parentOf(path).children.filter(isRenderableConfig).length < 2) {
+        path = path.slice(0, -1);
+    }
     const source = getNodeAtPath(inside, path);
     const node = expand({ ...source, size: 100 });
     if (path.length === 0) {
@@ -340,6 +346,8 @@ export const attachNode = (
     if (!inside || !isRenderableConfig(inside)) {
         return { ...node, size: inside?.size ?? 100 };
     }
+    // The main window kept a copy of the anchor tabs of the popup, which brings its own back
+    inside = filterPanels(getRenderableTabs(getLayoutTabs(inside)), inside, getLayoutTabs(node).filter(isAnchorTab))!;
     const where = place?.where;
     if (!place || !getLayoutTabs(inside).includes(place.of)) {
         return {
@@ -533,18 +541,20 @@ export const movePanel = (zone: Zone | null, name: string, inside: LayoutConfig)
  *
  * @param names - An array of panel names that should remain in the layout.
  * @param inside - The layout configuration to filter.
+ * @param droppedAnchors - Anchor tabs to remove, the others always remain.
  * @returns The updated layout configuration with only the specified panels, or null if empty.
  */
-export const filterPanels = (names: string[], inside: LayoutConfig) => {
+export const filterPanels = (names: string[], inside: LayoutConfig, droppedAnchors: string[] = []) => {
+    const keep = (name: string) => names.includes(name) || (isAnchorTab(name) && !droppedAnchors.includes(name));
     const editLayout = (visitedConfig: LayoutConfig): LayoutConfig | null => {
         let config: LayoutConfig | null = visitedConfig;
         if (
             config.kind === "leaf" &&
-            !(config as LeafLayoutConfig).tabs.every((name) => names.includes(name) || isAnchorTab(name))
+            !(config as LeafLayoutConfig).tabs.every(keep)
         ) {
             /* If it's a simple leaf, try to remove the matching tab if it was
              * the tab that was picked by the user (since we're moving it) */
-            const tabs = config.tabs.filter((name) => names.includes(name) || isAnchorTab(name));
+            const tabs = config.tabs.filter(keep);
             config = {
                 ...config,
                 tabs,
