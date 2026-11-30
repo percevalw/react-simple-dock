@@ -90,3 +90,68 @@ describe("Layout props, callbacks and ref", () => {
         expect(onFocusedChange).toHaveBeenLastCalledWith("panel-2");
     });
 });
+
+describe("Layout popups", () => {
+    // jsdom opens no windows, so the popups of the layout render into a document of their own
+    const openPopups = () => {
+        const opened: { document: Document; close: jest.Mock }[] = [];
+        jest.spyOn(window, "open").mockImplementation(() => {
+            const win = {
+                document: document.implementation.createHTMLDocument(),
+                addEventListener: () => {},
+                removeEventListener: () => {},
+                focus: () => {},
+                close: jest.fn(),
+            };
+            opened.push(win);
+            return win as unknown as Window;
+        });
+        return opened;
+    };
+    // A column of series panels placed by the @series anchor, next to a notes panel, as a volume widget fills the dock
+    const config = {
+        kind: "row" as const,
+        children: [
+            { kind: "column" as const, children: [{ kind: "leaf" as const, tabs: ["@series"] }] },
+            { kind: "leaf" as const, tabs: ["notes"] },
+        ],
+    };
+    const panels = (names: string[]) => [
+        <Panel key="notes" name="notes">
+            <div>notes content</div>
+        </Panel>,
+        ...names.map((name) => (
+            <Panel key={name} name={name} place={{ where: "last-tab", of: "@series" }}>
+                <div>{name} content</div>
+            </Panel>
+        )),
+    ];
+    const tabsOf = (root: Document | HTMLElement) =>
+        // eslint-disable-next-line testing-library/no-node-access
+        Array.from(root.querySelectorAll(".tab-handle"), (node) => node.textContent);
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it("puts the panels that replace those of a popup into that popup, next to their anchor", () => {
+        const opened = openPopups();
+        const ref = React.createRef<LayoutHandle>();
+        const { container, rerender } = render(
+            <Layout ref={ref} defaultConfig={config}>
+                {panels(["CT 1", "CT 2"])}
+            </Layout>,
+        );
+        act(() => ref.current!.popOut("CT 1", "split"));
+        expect(tabsOf(opened[0].document)).toEqual(["CT 1", "CT 2"]);
+
+        rerender(
+            <Layout ref={ref} defaultConfig={config}>
+                {panels(["MR 1", "MR 2"])}
+            </Layout>,
+        );
+        expect(opened[0].close).not.toHaveBeenCalled();
+        expect(tabsOf(opened[0].document)).toEqual(["MR 1", "MR 2"]);
+        expect(tabsOf(container)).toEqual(["notes"]);
+        expect(ref.current!.getState().poppedOut).toEqual(["MR 1", "MR 2"]);
+    });
+
+});
