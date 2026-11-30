@@ -73,9 +73,12 @@ body[data-jp-theme-light] {
     height: 100%;
 }
 
+/* The popup copies the body classes and the ancestors of the main layout, which may match a rule hiding the main
+   window content, eg `body.fullscreen > #main` while an app shows one view fullscreen, so its content resets it */
 .dock-popup {
     position: fixed;
     inset: 0;
+    visibility: visible;
 }
 
 .tab-handle-overlay {

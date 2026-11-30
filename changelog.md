@@ -3,6 +3,9 @@
 - New panels now go into the popup that holds the tab of their `place`, eg an anchor tab of a popped out panel,
   instead of the main window. An app that replaces the panels of a popup, eg when they follow the selected row, now
   keeps them in that popup instead of closing it.
+- The content of a popup now stays visible when the app hides its main window content through a class of the body,
+  eg `body.fullscreen > #main { visibility: hidden }` while it shows a view fullscreen, since the popup copies these
+  classes and the elements around the layout.
 
 ## v0.3.0 (2026-11-28)
 
