@@ -1,3 +1,9 @@
+## Unreleased
+
+- A panel popped out above empty cells of its split, eg the first row of a grid above a table whose other rows stay
+  empty until the app fills them, now also takes these cells into its popup, so the panels placed there later open in
+  the popup too.
+
 ## v0.3.1 (2026-11-30)
 
 - New panels now go into the popup that holds the tab of their `place`, eg an anchor tab of a popped out panel,

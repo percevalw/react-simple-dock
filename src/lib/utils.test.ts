@@ -164,4 +164,24 @@ describe("detachNode and attachNode", () => {
         expect(place).toEqual({ where: "left", of: "notes" });
         expect(leafTabs(attachNode(rest, node, place))).toEqual(leafTabs(grid));
     });
+
+    it("takes the empty cells that follow a panel", () => {
+        // The rows of a grid above a table, as a volume widget fills them in order, with only the first cell shown
+        const leaf = (tabs: string[], size = 50) => ({ kind: "leaf" as const, tabs, tabIndex: 0, size });
+        const grid: LayoutConfig = {
+            kind: "column",
+            size: 100,
+            children: [
+                { kind: "row", size: 24, children: [leaf(["@1-1", "CT 1"]), leaf(["@1-2"])] },
+                { kind: "row", size: 24, children: [leaf(["@2-1"]), leaf(["@2-2"])] },
+                { kind: "row", size: 24, children: [leaf(["@3-1"]), leaf(["@3-2"])] },
+                leaf(["studies"], 28),
+            ],
+        };
+        const { node, place } = detachNode(grid, "CT 1", "panel")!;
+        expect(leafTabs(node)).toEqual([["@1-1", "CT 1"], ["@1-2"], ["@2-1"], ["@2-2"], ["@3-1"], ["@3-2"]]);
+        expect(place).toEqual({ where: "top", of: "studies" });
+        // A table popped out below the grid takes none of its cells
+        expect(leafTabs(detachNode(grid, "studies", "panel")!.node)).toEqual([["studies"]]);
+    });
 });

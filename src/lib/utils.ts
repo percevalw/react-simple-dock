@@ -317,13 +317,21 @@ export const detachNode = (
         path = path.slice(0, -1);
     }
     const source = getNodeAtPath(inside, path);
-    const node = expand({ ...source, size: 100 });
     if (path.length === 0) {
-        return { node, source, rest: null, place: null };
+        return { node: expand({ ...source, size: 100 }), source, rest: null, place: null };
     }
-    const parent = getNodeAtPath(inside, path.slice(0, -1)) as ContainerLayoutConfig;
+    // Since an app fills the cells of a grid in order, the empty cells that follow the panel in its split up to the
+    // next shown one also go along, eg the rows of a grid above a table, but not those before it
+    const parent = parentOf(path);
     const idx = path[path.length - 1];
-    const next = parent.children.slice(idx + 1).find(isRenderableConfig);
+    let last = idx;
+    while (last + 1 < parent.children.length && !isRenderableConfig(parent.children[last + 1])) last++;
+    const node = expand(
+        last > idx
+            ? { kind: parent.kind, size: 100, children: parent.children.slice(idx, last + 1) }
+            : { ...source, size: 100 },
+    );
+    const next = parent.children.slice(last + 1).find(isRenderableConfig);
     const previous = parent.children.slice(0, idx).filter(isRenderableConfig).pop();
     const horizontal = parent.kind === "row";
     const place: PanelPlacement | null = next
